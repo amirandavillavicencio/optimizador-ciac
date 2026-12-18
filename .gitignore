@@ -2,3 +2,6 @@
 *.csv
 *.xlsx
 *.pdf
+
+ciac.compiled.js
+node_modules/
