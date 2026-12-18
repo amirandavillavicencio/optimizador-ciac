@@ -18,7 +18,9 @@
         <span class="muted-top">Planificación académica</span>
       </div>
       <div class="top-meta">
-        <span id="data-status" class="status-pill">Sin datos académicos</span>
+        <span id="data-status" class="status-pill">
+          Cargando horarios académicos
+        </span>
         <span class="avatar">AM</span>
       </div>
     </header>
@@ -43,7 +45,7 @@
           </div>
           <div class="head-actions">
             <button id="import-data" class="button outline">
-              Cargar JSON académico
+              Cambiar JSON académico
             </button>
             <button id="generate" class="button primary">
               Generar recomendación
@@ -256,8 +258,7 @@
               </span>
             </div>
             <div class="result-note" id="result-note">
-              Carga el JSON académico y define tus recursos para calcular la
-              planificación.
+              Cargando horarios académicos.
             </div>
           </section>
         </div>
@@ -304,7 +305,7 @@
         <section class="panel">
           <div class="panel-title">Actividad por disciplina</div>
           <div id="analysis-body" class="empty-area">
-            Carga primero un JSON académico.
+            Cargando horarios académicos.
           </div>
         </section>
       </section>
@@ -334,16 +335,16 @@
           <h2>Datos y privacidad</h2>
           <p>
             Los tutores y la configuración se guardan en el almacenamiento local
-            del navegador. El archivo académico se mantiene solamente durante la
-            sesión, por lo que tendrás que cargarlo nuevamente cuando abras la
-            página. Exporta tus resultados como respaldo.
+            del navegador. Los horarios académicos 2027-1 están incluidos y se
+            cargan automáticamente. Puedes reemplazarlos con un JSON local.
+            Exporta tus resultados como respaldo.
           </p>
           <h2>Publicación</h2>
           <p>
             Esta aplicación funciona mediante GitHub Pages, sin Vercel, cuentas
-            de usuario ni servicios de cálculo externos. El archivo académico no
-            se incluye en el repositorio. La publicación requiere habilitar
-            GitHub Pages en la configuración del repositorio.
+            de usuario ni servicios de cálculo externos. Los horarios incluidos
+            no contienen nombres de profesores. La publicación requiere
+            habilitar GitHub Pages en la configuración del repositorio.
           </p>
         </section>
       </section>
