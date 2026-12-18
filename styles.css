@@ -822,3 +822,96 @@ dialog::backdrop {
   color: var(--muted);
   font-weight: 600;
 }
+
+.planning-layout,
+.activity-layout {
+  display: grid;
+  grid-template-columns: minmax(300px, 350px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.setup-panel:not(.controls) {
+  padding-bottom: 14px;
+}
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 14px 0;
+}
+.panel-actions.compact {
+  padding: 8px 0 0;
+}
+.subject-list {
+  max-height: 420px;
+  overflow: auto;
+  display: grid;
+  gap: 3px;
+  margin-top: 9px;
+}
+.controls .subject-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.subject-option input {
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.subject-option strong {
+  font-weight: 650;
+}
+.detail-line {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+  line-height: 1.4;
+}
+.activity-layout .recommend-table {
+  min-width: 560px;
+}
+@media (max-width: 900px) {
+  .planning-layout,
+  .activity-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.activity-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 14px 14px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.activity-summary strong {
+  font-size: 14px;
+  color: #262630;
+}
+
+.allocation-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px 10px;
+}
+.allocation-summary span {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.allocation-summary strong {
+  color: #262630;
+}

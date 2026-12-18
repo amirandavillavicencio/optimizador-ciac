@@ -43,7 +43,11 @@ let profiles = [];
 let days = [0, 1, 2, 3, 4];
 let limits = {};
 let openingHours = {};
-let weights = [35, 40, 25];
+const DEFAULT_WEIGHTS = [10, 20, 70];
+let weights = DEFAULT_WEIGHTS.slice();
+let subjectChoices = {};
+let excluded = [];
+let undoStack = [];
 let plans = {};
 let solution = null;
 let locked = [];
@@ -60,7 +64,10 @@ try {
   days = saved.days || days;
   limits = saved.limits || {};
   openingHours = saved.openingHours || {};
-  weights = saved.weights || weights;
+  // Old presets have different meanings; keep only new method presets.
+  if (saved.methodVersion === 2 && Array.isArray(saved.weights))
+    weights = saved.weights;
+  subjectChoices = saved.subjectChoices || {};
   savedFields = saved.fields || {};
   for (const [id, v] of Object.entries(savedFields)) {
     if (byId(id)) {
@@ -81,6 +88,8 @@ function persist() {
         limits,
         openingHours,
         weights,
+        methodVersion: 2,
+        subjectChoices,
         fields: Object.fromEntries(
           ['campus', 'consult', 'reinforce', 'start-block', 'end-block'].map(
             (id) => [
@@ -108,6 +117,9 @@ function invalidate() {
   solution = null;
   plans = {};
   locked = [];
+  excluded = [];
+  undoStack = [];
+  renderProfilesSummary();
   renderResult();
   persist();
 }
@@ -296,36 +308,57 @@ function renderLimits() {
     };
   });
 }
+function areaChoices() {
+  const active = model
+    ? engine.AREAS.filter((a) => model.groups.some((g) => g.area === a))
+    : engine.AREAS;
+  return active.flatMap((a, i) => [
+    [a],
+    ...active.slice(i + 1).map((b) => [a, b]),
+  ]);
+}
+function renderProfilesSummary() {
+  const count = readNumber('consult') || 0;
+  const reserved = profiles.reduce((n, p) => n + (Number(p.qty) || 0), 0);
+  byId('profile-summary').textContent =
+    reserved > count
+      ? 'Las reservas superan los bloques disponibles.'
+      : reserved
+        ? reserved + ' reservados · ' + (count - reserved) + ' automáticos'
+        : 'Distribución automática de todos los bloques.';
+}
 function renderProfiles() {
-  byId('profiles').innerHTML = profiles.length
-    ? profiles
-        .map(
-          (p, i) =>
-            '<div class="profile"><div class="profile-head">Perfil ' +
-            (i + 1) +
-            ' <button type="button" data-remove-profile="' +
-            i +
-            '" aria-label="Eliminar perfil">×</button></div><div class="tags">' +
-            engine.AREAS.map(
-              (a) =>
-                '<button type="button" class="tag ' +
-                (p.areas.includes(a) ? 'active' : '') +
-                '" data-profile="' +
-                i +
-                '" data-area="' +
-                escapeHtml(a) +
-                '">' +
-                escapeHtml(a) +
-                '</button>'
-            ).join('') +
-            '</div><input type="number" min="1" max="45" data-profile-qty="' +
-            i +
-            '" value="' +
-            escapeHtml(p.qty) +
-            '" aria-label="Bloques de este perfil"></div>'
-        )
-        .join('')
-    : '<p class="micro">Distribución automática entre disciplinas y combinaciones de hasta dos áreas.</p>';
+  const choices = areaChoices().map((a) => [a.join('|'), a.join(' / ')]);
+  byId('profiles').innerHTML = profiles
+    .map((p, i) => {
+      const value = p.areas.join('|');
+      const valid = choices.some((c) => c[0] === value);
+      return (
+        '<div class="profile"><div class="profile-head">Reserva de disciplina<button type="button" data-remove-profile="' +
+        i +
+        '" aria-label="Eliminar reserva">×</button></div>' +
+        '<label>Disciplina o combinación</label><select data-profile-choice="' +
+        i +
+        '">' +
+        options(
+          [
+            ['', 'Seleccionar'],
+            ...choices,
+            ...(!valid && value
+              ? [[value, p.areas.join(' / ') + ' (no disponible)']]
+              : []),
+          ],
+          [value]
+        ) +
+        '</select>' +
+        '<label>Bloques reservados</label><input type="number" min="1" max="45" data-profile-qty="' +
+        i +
+        '" value="' +
+        escapeHtml(p.qty) +
+        '" aria-label="Bloques reservados"></div>'
+      );
+    })
+    .join('');
   queryAll('[data-remove-profile]').forEach(
     (b) =>
       (b.onclick = () => {
@@ -334,25 +367,88 @@ function renderProfiles() {
         invalidate();
       })
   );
-  queryAll('[data-profile]').forEach(
-    (b) =>
-      (b.onclick = () => {
-        const p = profiles[+b.dataset['profile']];
-        const a = b.dataset['area'];
-        p.areas = p.areas.includes(a)
-          ? p.areas.filter((x) => x !== a)
-          : [...p.areas, a];
-        renderProfiles();
+  queryAll('[data-profile-choice]').forEach(
+    (el) =>
+      (el.onchange = () => {
+        profiles[+el.dataset['profileChoice']].areas = el.value
+          ? el.value.split('|')
+          : [];
         invalidate();
       })
   );
   queryAll('[data-profile-qty]').forEach(
-    (b) =>
-      (b.onchange = () => {
-        profiles[+b.dataset['profileQty']].qty = +b.value;
+    (el) =>
+      (el.onchange = () => {
+        profiles[+el.dataset['profileQty']].qty = +el.value;
         invalidate();
       })
   );
+  byId('clear-profiles').disabled = !profiles.length;
+  renderProfilesSummary();
+}
+function subjectKey() {
+  return model ? model.campus + '|' + model.period : '';
+}
+function chosenSubjects() {
+  return (subjectChoices[subjectKey()] || []).filter((sig) =>
+    model?.courses.some((c) => c.sig === sig)
+  );
+}
+function renderSubjects() {
+  if (!model) return;
+  const chosen = chosenSubjects();
+  byId('subject-summary').textContent = chosen.length
+    ? chosen.length + ' asignaturas seleccionadas. Solo se recomendarán estas.'
+    : 'Automático: todas las asignaturas disponibles.';
+  byId('clear-subjects').disabled = !chosen.length;
+  byId('reinforce-subjects').innerHTML = model.courses
+    .map(
+      (c) =>
+        '<label class="subject-option"><input type="checkbox" data-subject="' +
+        escapeHtml(c.sig) +
+        '" ' +
+        (chosen.includes(c.sig) ? 'checked' : '') +
+        '><span><strong>' +
+        escapeHtml(c.sig) +
+        '</strong> ' +
+        escapeHtml(c.name) +
+        '</span></label>'
+    )
+    .join('');
+  queryAll('[data-subject]').forEach(
+    (el) =>
+      (el.onchange = () => {
+        subjectChoices[subjectKey()] = queryAll('[data-subject]')
+          .filter((x) => x.checked)
+          .map((x) => x.dataset['subject']);
+        renderSubjects();
+        invalidate();
+      })
+  );
+}
+function rememberPlan() {
+  if (!solution) return;
+  undoStack.push(
+    JSON.parse(
+      JSON.stringify({
+        solution,
+        plans,
+        locked,
+        excluded,
+        weights,
+        scenario: solution.ideal ? 'ideal' : 'factible',
+      })
+    )
+  );
+}
+function undoPlan() {
+  const previous = undoStack.pop();
+  if (!previous) return;
+  ({ solution, plans, locked, excluded, weights } = previous);
+  byId('scenario').value = previous.scenario;
+  renderResult();
+  persist();
+  notify('');
 }
 function getConfig() {
   const openingSlots = fixedOpeningSlots();
@@ -398,14 +494,20 @@ function getConfig() {
     }
   }
   if (
+    counts.consult &&
     profiles.length &&
     (profiles.some(
-      (p) => !p.areas.length || !Number.isInteger(p.qty) || p.qty < 1
+      (p) =>
+        !p.areas.length ||
+        p.areas.length > 2 ||
+        p.areas.some((a) => !model?.groups.some((g) => g.area === a)) ||
+        !Number.isInteger(p.qty) ||
+        p.qty < 1
     ) ||
-      profiles.reduce((n, p) => n + p.qty, 0) !== counts.consult)
+      profiles.reduce((n, p) => n + p.qty, 0) > counts.consult)
   ) {
     throw Error(
-      'Los perfiles deben tener disciplinas y sumar exactamente los bloques de consultoría.'
+      'Selecciona disciplinas disponibles en las reservas y no superes la cantidad de bloques de consultoría.'
     );
   }
   return {
@@ -413,8 +515,9 @@ function getConfig() {
     allowed,
     inside: true,
     openingSlots,
-    profiles: profiles.map((p) => ({ ...p })),
-    subjects: selected('reinforce-subjects'),
+    profiles: counts.consult ? profiles.map((p) => ({ ...p })) : [],
+    subjects: chosenSubjects(),
+    excluded: excluded.slice(),
     weights,
   };
 }
@@ -438,9 +541,8 @@ function updateModel() {
     model = engine.parse(raw, campus, byId('period').value);
     byId('data-status').textContent = loadedName + ' · ' + model.period;
     byId('data-status').classList.add('ready');
-    byId('reinforce-subjects').innerHTML = options(
-      model.courses.map((c) => [c.sig, c.sig + ' · ' + c.name])
-    );
+    renderSubjects();
+    renderProfiles();
     byId('career-options').innerHTML = options(
       model.careers.map((c) => [c, c])
     );
@@ -590,6 +692,7 @@ function compute() {
     const team = tutors.filter(
       (t) => t.campus === model.campus && t.period === model.period
     );
+    rememberPlan();
     plans = {
       ideal: engine.optimize(model, cfg, team, true),
       factible: engine.optimize(model, cfg, team, false),
@@ -606,16 +709,44 @@ function compute() {
     solution = plans[byId('scenario').value];
     renderResult();
     notify('');
+    return true;
   } catch (e) {
     notify(e.message, true);
+    return false;
   }
 }
 byId('generate').onclick = compute;
+queryAll('[data-generate]').forEach((b) => (b.onclick = compute));
+byId('undo-plan').onclick = undoPlan;
+queryAll('[data-undo]').forEach((b) => (b.onclick = undoPlan));
 byId('scenario').onchange = () => {
-  locked = [];
-  solution = plans[byId('scenario').value] || null;
+  const key = byId('scenario').value;
+  if (solution && (solution.ideal ? 'ideal' : 'factible') !== key) {
+    rememberPlan();
+    locked = [];
+    if (!plans[key]) {
+      try {
+        const cfg = getConfig();
+        const team = tutors.filter(
+          (t) => t.campus === model.campus && t.period === model.period
+        );
+        plans[key] = engine.optimize(model, cfg, team, key === 'ideal');
+      } catch (e) {
+        notify(e.message, true);
+        return;
+      }
+    }
+    solution = plans[key];
+  }
   renderResult();
 };
+queryAll('[data-scenario]').forEach(
+  (el) =>
+    (el.onchange = () => {
+      byId('scenario').value = el.value;
+      byId('scenario').onchange();
+    })
+);
 function titleFor(x) {
   return x.type === 'opening'
     ? 'CIAC abierto'
@@ -627,6 +758,19 @@ function titleFor(x) {
 }
 function renderResult() {
   const openSlots = fixedOpeningSlots();
+  byId('opening-preview').innerHTML = tableGrid(
+    (s) =>
+      '<div class="cell">' +
+      (openSlots.includes(s)
+        ? '<span class="block-chip chip-opening">CIAC abierto</span>'
+        : '') +
+      '</div>'
+  );
+  byId('undo-plan').disabled = !undoStack.length;
+  queryAll('[data-scenario]').forEach(
+    (el) => (el.value = byId('scenario').value)
+  );
+  queryAll('[data-undo]').forEach((b) => (b.disabled = !undoStack.length));
   const items =
     solution?.items ||
     openSlots.map((slot) => ({ type: 'opening', slot, areas: [] }));
@@ -636,7 +780,9 @@ function renderResult() {
       items.filter((x) => x.type === t).length + ' / ' + (readNumber(t) || 0);
     byId('coverage-' + t).textContent =
       solution && readNumber(t)
-        ? 'Alcance estimado: ' + solution.coverage[t].toFixed(1) + '%'
+        ? 'Oportunidades diarias estimadas: ' +
+          engine.dailyCoverage(model, items, t, getConfig()).toFixed(1) +
+          '%'
         : 'Bloques asignados / disponibles';
   }
   byId('metric-coverage').textContent = solution
@@ -677,12 +823,25 @@ function renderResult() {
     (b) => (b.onclick = () => editItem(+b.dataset['edit']))
   );
   byId('download-results').disabled = !solution;
+  const criterion =
+    weights[0] === 100
+      ? 'Actividad académica'
+      : weights[1] === 100
+        ? 'Cupos libres'
+        : weights[2] === 100
+          ? 'Alcance adicional'
+          : 'Alcance y disponibilidad';
   byId('calendar-caption').textContent = solution
-    ? solution.ideal
-      ? 'Ideal · sin tutores'
-      : 'Factible · con tutores'
+    ? (solution.ideal ? 'Ideal · sin tutores' : 'Factible · con tutores') +
+      ' · ' +
+      criterion
     : 'Horario definido · sin recomendaciones';
   if (!solution) {
+    for (const type of ['consult', 'reinforce']) {
+      byId(type + '-output').className = 'empty-area';
+      byId(type + '-output').textContent = 'Genera una recomendación.';
+      byId(type + '-days').innerHTML = '';
+    }
     byId('recommendations').className = 'empty-area';
     byId('recommendations').textContent = 'Aún no hay propuestas calculadas.';
     byId('result-note').textContent = model
@@ -701,33 +860,187 @@ function renderResult() {
     (solution.errors || []).join('; ') +
     ' Los porcentajes estiman el alcance académico, no la asistencia real.';
   byId('recommendations').className = '';
-  byId('recommendations').innerHTML =
-    '<div class="table-wrap"><table class="recommend-table"><thead><tr><th>Horario</th><th>Recurso</th><th>Tutor</th><th>Paralelos del día</th><th>Cupos asociados</th><th>Disponibilidad estimada</th></tr></thead><tbody>' +
-    items
-      .filter((x) => x.type !== 'opening')
-      .sort(
-        (a, b) => engine.slots.indexOf(a.slot) - engine.slots.indexOf(b.slot)
-      )
-      .map((x) => {
-        const d = engine.detail(model, x);
-        return (
-          '<tr><td>' +
-          escapeHtml(engine.slotLabel(x.slot)) +
-          '</td><td>' +
-          escapeHtml(RESOURCE_NAMES[x.type] + ' · ' + titleFor(x)) +
-          '</td><td>' +
-          escapeHtml(tutors.find((t) => t.id === x['tutor'])?.name || '—') +
-          '</td><td>' +
-          d.parallels +
-          '</td><td>' +
-          d.seats +
-          '</td><td>' +
-          (d.availability * 100).toFixed(1) +
-          '%</td></tr>'
-        );
+  const explanation = (type = null) => {
+    const prior = [];
+    const rows = items
+      .map((x, i) => {
+        if (x.type === 'opening') return null;
+        const d = engine.assessment(model, x, prior);
+        prior.push(x);
+        return { x, i, d };
       })
-      .join('') +
-    '</tbody></table></div><p class="result-note">Disponibilidad: proporción de cupos del día sin clases del paralelo base, ajustada por cruces posibles de componentes. No incluye las inscripciones reales ni garantiza asistencia. La búsqueda es heurística, no certifica un óptimo global.</p>';
+      .filter((r) => r && (!type || r.x.type === type))
+      .sort(
+        (a, b) =>
+          engine.slots.indexOf(a.x.slot) - engine.slots.indexOf(b.x.slot)
+      );
+    if (!rows.length)
+      return '<div class="empty-area">No hay bloques asignados para esta actividad.</div>';
+    return (
+      '<div class="table-wrap"><table class="recommend-table"><thead><tr><th>Horario</th><th>Actividad</th><th>Tutor</th><th>Justificación</th><th></th></tr></thead><tbody>' +
+      rows
+        .map(
+          ({ x, i, d }) =>
+            '<tr><td>' +
+            escapeHtml(engine.slotLabel(x.slot)) +
+            '</td><td>' +
+            escapeHtml(titleFor(x)) +
+            (x.type === 'reinforce'
+              ? '<small class="detail-line">' +
+                escapeHtml(
+                  model.courses.find((c) => c.sig === x.subject)?.name || ''
+                ) +
+                '</small>'
+              : '') +
+            '</td><td>' +
+            escapeHtml(
+              tutors.find((t) => t.id === x['tutor'])?.name || 'Sin asignar'
+            ) +
+            '</td><td><strong>' +
+            Math.round(d.free) +
+            ' cupos potencialmente libres</strong><small class="detail-line">' +
+            d.parallels +
+            ' paralelos · ' +
+            d.seats +
+            ' cupos asociados · ' +
+            (d.availability * 100).toFixed(0) +
+            '% disponibles.</small><small class="detail-line">' +
+            (d['dailyGain'] > 0
+              ? '+ ' +
+                Math.round(d['dailyGain']) +
+                ' oportunidades nuevas ese día.'
+              : 'Repite alcance estimado de ese día; puede ofrecer otra franja.') +
+            '</small></td><td><button class="button outline small" data-edit="' +
+            i +
+            '">Editar</button></td></tr>'
+        )
+        .join('') +
+      '</tbody></table></div><p class="result-note">Cupos de paralelos, no personas inscritas. Los aportes se calculan según el orden de asignación y los horarios del JSON; no garantizan asistencia.</p>'
+    );
+  };
+  const cfg = getConfig();
+  for (const type of ['consult', 'reinforce']) {
+    const output = byId(type + '-output');
+    output.className = '';
+    const assigned = items.filter((x) => x.type === type);
+    const distribution = new Map();
+    for (const x of assigned) {
+      const label = titleFor(x);
+      distribution.set(label, (distribution.get(label) || 0) + 1);
+    }
+    const shares = assigned.length
+      ? '<div class="allocation-summary">' +
+        [...distribution]
+          .sort((a, b) => b[1] - a[1])
+          .map(
+            ([label, count]) =>
+              '<span><strong>' +
+              escapeHtml(label) +
+              '</strong> ' +
+              count +
+              ' bloque' +
+              (count === 1 ? '' : 's') +
+              ' · ' +
+              ((100 * count) / assigned.length).toFixed(0) +
+              '%</span>'
+          )
+          .join('') +
+        '</div>'
+      : '';
+    output.innerHTML =
+      '<div class="activity-summary"><strong>' +
+      assigned.length +
+      ' / ' +
+      cfg.counts[type] +
+      ' bloques asignados</strong><span>' +
+      (cfg.counts[type]
+        ? engine.dailyCoverage(model, items, type, cfg).toFixed(1) +
+          '% de oportunidades diarias estimadas del foco habilitado.'
+        : 'Sin bloques solicitados.') +
+      '</span><span>' +
+      (solution.ideal
+        ? 'Propuesta académica sin tutores'
+        : 'Propuesta con disponibilidad de tutores') +
+      '</span></div>' +
+      shares +
+      explanation(type);
+    const selectedItems = items.filter((x) => x.type === type);
+    const candidates = engine.candidatesFor(model, cfg, type);
+    const team = tutors.filter(
+      (t) => t.campus === model.campus && t.period === model.period
+    );
+    const openings = items.filter((x) => x.type === 'opening');
+    const dailyRows = engine.DAYS.map((day, i) => {
+      const placed = selectedItems.filter(
+        (x) => Number(x.slot.split(':')[0]) === i
+      );
+      const dayCandidates = candidates.filter(
+        (c) =>
+          Number(c.slot.split(':')[0]) === i &&
+          !cfg.excluded.includes(engine.candidateKey(c))
+      );
+      let best = 0;
+      // Test each alternative on its own: current weekly loads can still prevent it.
+      for (const c of dayCandidates) {
+        const d = engine.detail(model, c);
+        if (d.free <= best) continue;
+        const eligible = solution.ideal ? [null] : team;
+        if (
+          eligible.some(
+            (t) =>
+              !engine.validate(
+                model,
+                cfg,
+                [...openings, { ...c, tutor: t?.id || null }],
+                team,
+                solution.ideal
+              ).length
+          )
+        )
+          best = d.free;
+      }
+      const relevant = engine
+        .relevantGroups(model, cfg, type)
+        .filter((g) => g.days.has(i));
+      const seats = relevant.reduce((n, g) => n + g.cupo, 0);
+      let reason = placed.length
+        ? 'Seleccionado según alcance y disponibilidad.'
+        : !readNumber(type)
+          ? 'No solicitaste bloques.'
+          : !cfg.allowed[type].some((s) => Number(s.split(':')[0]) === i)
+            ? 'Cerrado o fuera de restricciones.'
+            : !best
+              ? 'Sin oportunidad individual factible según restricciones.'
+              : solution['missing'][type]
+                ? 'Sin asignación; revisa reservas, topes o coincidencias de tutor.'
+                : 'Sin asignación; otras alternativas fueron priorizadas con los bloques disponibles.';
+      if (placed.length && !solution.ideal)
+        reason = 'Asignado con tutor disponible.';
+      return (
+        '<tr><td>' +
+        day +
+        '</td><td>' +
+        relevant.length +
+        '</td><td>' +
+        seats +
+        '</td><td>' +
+        Math.round(best) +
+        '</td><td>' +
+        placed.length +
+        '</td><td>' +
+        reason +
+        '</td></tr>'
+      );
+    }).join('');
+    byId(type + '-days').innerHTML =
+      '<div class="panel-title">Por qué se asignó (o no) cada día</div><div class="table-wrap"><table class="recommend-table"><thead><tr><th>Día</th><th>Paralelos</th><th>Cupos</th><th>Mejor opción individual*</th><th>Bloques</th><th>Motivo</th></tr></thead><tbody>' +
+      dailyRows +
+      '</tbody></table></div><p class="result-note">* Cupos libres estimados de la mejor alternativa individual habilitada; no incluye los compromisos semanales ya asignados. No se exige un mínimo de atención por día.</p>';
+  }
+  byId('recommendations').innerHTML = explanation();
+  queryAll('[data-edit]').forEach(
+    (b) => (b.onclick = () => editItem(+b.dataset['edit']))
+  );
 }
 function editItem(i) {
   const x = solution.items[i];
@@ -742,6 +1055,23 @@ function editItem(i) {
       [x.slot]
     ) +
     '</select>' +
+    (x.type === 'reinforce'
+      ? '<label>Asignatura</label><select id="edit-activity">' +
+        options(
+          model.courses
+            .filter((c) => !cfg.subjects.length || cfg.subjects.includes(c.sig))
+            .map((c) => [c.sig, c.sig + ' · ' + c.name]),
+          [x.subject]
+        ) +
+        '</select>'
+      : x.profile == null
+        ? '<label>Disciplina o combinación</label><select id="edit-activity">' +
+          options(
+            areaChoices().map((a) => [a.join('|'), a.join(' / ')]),
+            [x.areas.join('|')]
+          ) +
+          '</select>'
+        : '') +
     (x.type !== 'opening' && !solution.ideal
       ? '<label>Tutor</label><select id="edit-tutor">' +
         options(
@@ -758,22 +1088,56 @@ function editItem(i) {
     (locked.some((l) => l.type === x.type && l.slot === x.slot)
       ? 'checked'
       : '') +
-    '> Fijar para el próximo cálculo</label><p id="edit-error" class="micro"></p><div class="dialog-foot"><button class="button outline" value="cancel">Cancelar</button><button class="button primary" id="edit-save" type="button">Guardar cambio</button></div></form>';
+    '> Fijar para el próximo cálculo</label><p id="edit-error" class="micro"></p><div class="dialog-foot"><button class="button outline" id="edit-discard" type="button">Descartar recomendación</button><button class="button outline" value="cancel">Cancelar</button><button class="button primary" id="edit-save" type="button">Guardar cambio</button></div></form>';
   document.body.append(dialog);
   dialog.onclose = () => dialog.remove();
   dialog.showModal();
+  byId('edit-discard').onclick = () => {
+    rememberPlan();
+    excluded.push(engine.candidateKey(x));
+    locked = locked.filter(
+      (l) => engine.candidateKey(l) !== engine.candidateKey(x)
+    );
+    const current = getConfig();
+    const team = tutors.filter(
+      (t) => t.campus === model.campus && t.period === model.period
+    );
+    plans = {
+      ideal: engine.optimize(model, current, team, true),
+      factible: engine.optimize(model, current, team, false),
+    };
+    const key = byId('scenario').value;
+    if (locked.length)
+      plans[key] = engine.optimize(
+        model,
+        current,
+        team,
+        key === 'ideal',
+        locked
+      );
+    solution = plans[key];
+    renderResult();
+    dialog.close();
+  };
   byId('edit-save').onclick = () => {
     const y = {
       ...x,
       slot: byId('edit-slot').value,
       tutor: byId('edit-tutor')?.value || x['tutor'],
     };
+    const chosen = byId('edit-activity')?.value;
+    if (chosen && y.type === 'consult') y.areas = chosen.split('|');
+    if (chosen && y.type === 'reinforce') {
+      y.subject = chosen;
+      y.areas = [model.courses.find((c) => c.sig === chosen).area];
+    }
     const newItems = solution.items.map((a, j) => (j === i ? y : a));
     const errs = engine.validate(model, cfg, newItems, tutors, solution.ideal);
     if (errs.length) {
       byId('edit-error').textContent = errs.join(' · ');
       return;
     }
+    rememberPlan();
     locked = locked.filter((l) => !(l.type === x.type && l.slot === x.slot));
     if (byId('edit-lock').checked) {
       locked.push(y);
@@ -782,6 +1146,13 @@ function editItem(i) {
     solution.coverage = Object.fromEntries(
       TYPES.map((t) => [t, engine.coverage(model, newItems, t).pct])
     );
+    solution.dailyCoverage = Object.fromEntries(
+      ['consult', 'reinforce'].map((t) => [
+        t,
+        engine.dailyCoverage(model, newItems, t, cfg),
+      ])
+    );
+    plans[byId('scenario').value] = solution;
     renderResult();
     dialog.close();
   };
@@ -797,10 +1168,10 @@ byId('compare').onclick = () => {
       (t) => t.campus === model.campus && t.period === model.period
     );
     const criteria = [
-      ['Equilibrado', [35, 40, 25]],
-      ['Actividad', [100, 0, 0]],
-      ['Disponibilidad', [0, 100, 0]],
-      ['Cobertura adicional', [0, 0, 100]],
+      ['Recomendado: alcance y disponibilidad', DEFAULT_WEIGHTS],
+      ['Mayor actividad académica', [100, 0, 0]],
+      ['Mayor cantidad de cupos libres', [0, 100, 0]],
+      ['Mayor alcance adicional', [0, 0, 100]],
     ];
     const comparisons = [];
     for (const [label, w] of criteria) {
@@ -814,7 +1185,7 @@ byId('compare').onclick = () => {
     }
     const dlg = document.createElement('dialog');
     dlg.innerHTML =
-      '<div class="edit-form"><h2>Comparativa de propuestas</h2><p class="micro">Las tres coberturas usan como denominador los cupos de todos los paralelos base del foco CIAC.</p><div class="table-wrap"><table class="recommend-table"><thead><tr><th>Criterio</th><th>Modalidad</th><th>Consulta</th><th>Refuerzo</th><th>Pendientes</th><th></th></tr></thead><tbody>' +
+      '<div class="edit-form"><h2>Comparativa de propuestas</h2><p class="micro">Los porcentajes corresponden a oportunidades diarias de los paralelos base (no estudiantes únicos).</p><div class="table-wrap"><table class="recommend-table"><thead><tr><th>Criterio</th><th>Modalidad</th><th>Consulta</th><th>Refuerzo</th><th>Pendientes</th><th></th></tr></thead><tbody>' +
       comparisons
         .map(
           ({ label, result: r }, i) =>
@@ -824,7 +1195,12 @@ byId('compare').onclick = () => {
             (r.ideal ? 'Ideal' : 'Factible') +
             '</td>' +
             ['consult', 'reinforce']
-              .map((t) => '<td>' + r.coverage[t].toFixed(1) + '%</td>')
+              .map(
+                (t) =>
+                  '<td>' +
+                  engine.dailyCoverage(model, r.items, t, cfg).toFixed(1) +
+                  '%</td>'
+              )
               .join('') +
             '<td>' +
             Object.values(r['missing']).reduce((a, b) => a + b, 0) +
@@ -842,6 +1218,7 @@ byId('compare').onclick = () => {
       (b) =>
         (b.onclick = () => {
           const c = comparisons[+b.dataset['choice']];
+          rememberPlan();
           weights = c.w;
           locked = [];
           plans = {};
@@ -1092,14 +1469,19 @@ byId('tutor-form').onsubmit = (e) => {
   renderTutors();
   invalidate();
 };
+function showView(name) {
+  queryAll('.tab').forEach((x) =>
+    x.classList.toggle('active', x.dataset['view'] === name)
+  );
+  queryAll('.view').forEach((x) =>
+    x.classList.toggle('active', x.id === 'view-' + name)
+  );
+}
 queryAll('.tab').forEach(
-  (b) =>
-    (b.onclick = () => {
-      queryAll('.tab').forEach((x) => x.classList.toggle('active', x === b));
-      queryAll('.view').forEach((x) =>
-        x.classList.toggle('active', x.id === 'view-' + b.dataset['view'])
-      );
-    })
+  (b) => (b.onclick = () => showView(b.dataset['view']))
+);
+queryAll('[data-go]').forEach(
+  (b) => (b.onclick = () => showView(b.dataset['go']))
 );
 for (const id of ['start-block', 'end-block']) {
   byId(id).innerHTML = options(
@@ -1107,15 +1489,19 @@ for (const id of ['start-block', 'end-block']) {
     [savedFields[id] || (id === 'start-block' ? '1' : '15')]
   );
 }
-for (const id of [
-  'consult',
-  'reinforce',
-  'start-block',
-  'end-block',
-  'reinforce-subjects',
-]) {
+for (const id of ['consult', 'reinforce', 'start-block', 'end-block']) {
   byId(id).onchange = invalidate;
 }
+byId('clear-profiles').onclick = () => {
+  profiles = [];
+  renderProfiles();
+  invalidate();
+};
+byId('clear-subjects').onclick = () => {
+  subjectChoices[subjectKey()] = [];
+  renderSubjects();
+  invalidate();
+};
 byId('add-profile').onclick = () => {
   profiles.push({ id: createId(), areas: [], qty: 1 });
   renderProfiles();

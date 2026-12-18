@@ -26,6 +26,9 @@
     </header>
     <nav class="tabs" aria-label="Secciones">
       <button class="tab active" data-view="plan">Planificación</button>
+      <button class="tab" data-view="consult">Consultorías</button>
+      <button class="tab" data-view="reinforce">Reforzamientos</button>
+      <button class="tab" data-view="results">Resultados</button>
       <button class="tab" data-view="tutors">
         Tutores
         <span id="tutor-total" class="sub-count">0</span>
@@ -34,31 +37,211 @@
       <button class="tab" data-view="about">Información</button>
     </nav>
     <main class="workspace">
+      <div id="alerts" aria-live="polite"></div>
+      <input
+        id="json-file"
+        type="file"
+        accept=".json,application/json"
+        hidden
+      />
       <section id="view-plan" class="view active">
         <div class="pagehead">
           <div>
             <h1>Planificación semanal</h1>
             <p class="subtitle">
-              Define cuándo abre el CIAC y cuántos bloques de consultoría y
-              reforzamiento tienes disponibles.
+              Define el campus y los horarios de funcionamiento del CIAC.
+            </p>
+          </div>
+          <button id="import-data" class="button outline">
+            Cambiar JSON académico
+          </button>
+        </div>
+        <div class="planning-layout">
+          <section class="panel setup-panel controls">
+            <div class="panel-title">Horario de funcionamiento</div>
+            <label for="campus">Campus</label>
+            <select id="campus">
+              <option value="Santiago Vitacura">Santiago Vitacura</option>
+              <option value="Santiago San Joaquín">Santiago San Joaquín</option>
+            </select>
+            <label for="period">Período</label>
+            <select id="period">
+              <option>2027-1</option>
+            </select>
+            <div class="sectionline"></div>
+            <div class="sectionhead">Horario del CIAC</div>
+            <p class="micro">
+              Selecciona el primer y último bloque de funcionamiento de cada
+              día.
+            </p>
+            <div id="opening-hours"></div>
+            <details class="advanced">
+              <summary>Restricciones de atención (opcional)</summary>
+              <label>Días habilitados para actividades</label>
+              <div id="day-picks" class="day-picks"></div>
+              <div class="field-two">
+                <div>
+                  <label for="start-block">Desde bloque</label
+                  ><select id="start-block"></select>
+                </div>
+                <div>
+                  <label for="end-block">Hasta bloque</label
+                  ><select id="end-block"></select>
+                </div>
+              </div>
+              <div id="restrictions"></div>
+            </details>
+          </section>
+          <section class="panel setup-panel">
+            <div class="panel-title">Semana de funcionamiento</div>
+            <div id="opening-preview" class="schedule-scroller"></div>
+            <div class="panel-actions">
+              <button class="button primary" data-go="consult">
+                Configurar consultorías</button
+              ><button class="button outline" data-go="reinforce">
+                Configurar reforzamientos
+              </button>
+            </div>
+          </section>
+        </div>
+      </section>
+      <section id="view-consult" class="view">
+        <div class="pagehead">
+          <div>
+            <h1>Consultorías</h1>
+            <p class="subtitle">
+              Define los bloques disponibles y revisa las disciplinas y horarios
+              recomendados.
             </p>
           </div>
           <div class="head-actions">
-            <button id="import-data" class="button outline">
-              Cambiar JSON académico
-            </button>
-            <button id="generate" class="button primary">
+            <button class="button outline" data-undo disabled>Deshacer</button
+            ><button class="button primary" data-generate="consult">
               Generar recomendación
             </button>
           </div>
         </div>
-        <input
-          id="json-file"
-          type="file"
-          accept=".json,application/json"
-          hidden
-        />
-        <div id="alerts" aria-live="polite"></div>
+        <div class="activity-layout">
+          <section class="panel setup-panel controls">
+            <div class="panel-title">Bloques de consultoría</div>
+            <label for="consult">Cantidad semanal</label
+            ><input
+              id="consult"
+              type="number"
+              min="0"
+              max="45"
+              placeholder="0"
+            />
+            <div class="sectionline"></div>
+            <div class="sectionhead">Disciplinas</div>
+            <p class="micro">
+              Por defecto, el sistema recomienda la distribución. Si necesitas
+              una disciplina o combinación concreta, reserva parte de tus
+              bloques.
+            </p>
+            <div class="panel-actions compact">
+              <button id="add-profile" class="button outline small">
+                + Reservar bloques</button
+              ><button id="clear-profiles" class="link-button">
+                Volver a automático
+              </button>
+            </div>
+            <div id="profiles" class="profiles"></div>
+            <p id="profile-summary" class="micro"></p>
+          </section>
+          <section class="panel">
+            <div class="panel-title">
+              <span>Recomendaciones de consultoría</span
+              ><button class="button outline small" data-go="results">
+                Ver calendario
+              </button>
+            </div>
+            <div class="toolbar">
+              <select data-scenario aria-label="Tipo de propuesta">
+                <option value="ideal">Ideal académica</option>
+                <option value="factible">Con tutores</option>
+              </select>
+            </div>
+            <div id="consult-output" class="empty-area">
+              Genera una recomendación.
+            </div>
+            <div id="consult-days"></div>
+          </section>
+        </div>
+      </section>
+      <section id="view-reinforce" class="view">
+        <div class="pagehead">
+          <div>
+            <h1>Reforzamientos</h1>
+            <p class="subtitle">
+              Recomienda asignaturas concretas y horarios según su alcance
+              académico.
+            </p>
+          </div>
+          <div class="head-actions">
+            <button class="button outline" data-undo disabled>Deshacer</button
+            ><button class="button primary" data-generate="reinforce">
+              Generar recomendación
+            </button>
+          </div>
+        </div>
+        <div class="activity-layout">
+          <section class="panel setup-panel controls">
+            <div class="panel-title">Bloques de reforzamiento</div>
+            <label for="reinforce">Cantidad semanal</label
+            ><input
+              id="reinforce"
+              type="number"
+              min="0"
+              max="45"
+              placeholder="0"
+            />
+            <div class="sectionline"></div>
+            <div class="sectionhead">Asignaturas habilitadas</div>
+            <button id="clear-subjects" class="button outline small">
+              Volver a automático
+            </button>
+            <p id="subject-summary" class="micro">
+              Automático: todas las asignaturas disponibles.
+            </p>
+            <div id="reinforce-subjects" class="subject-list"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-title">
+              <span>Recomendaciones de reforzamiento</span
+              ><button class="button outline small" data-go="results">
+                Ver calendario
+              </button>
+            </div>
+            <div class="toolbar">
+              <select data-scenario aria-label="Tipo de propuesta">
+                <option value="ideal">Ideal académica</option>
+                <option value="factible">Con tutores</option>
+              </select>
+            </div>
+            <div id="reinforce-output" class="empty-area">
+              Genera una recomendación.
+            </div>
+            <div id="reinforce-days"></div>
+          </section>
+        </div>
+      </section>
+      <section id="view-results" class="view">
+        <div class="pagehead">
+          <div>
+            <h1>Resultados</h1>
+            <p class="subtitle">
+              Calendario consolidado de consultorías y reforzamientos.
+            </p>
+          </div>
+          <div class="head-actions">
+            <button id="undo-plan" class="button outline" disabled>
+              Deshacer</button
+            ><button id="generate" class="button primary">
+              Generar recomendación
+            </button>
+          </div>
+        </div>
         <section class="metric-grid" aria-label="Bloques configurados">
           <div class="metric">
             <span>Funcionamiento CIAC</span>
@@ -83,135 +266,52 @@
             <small>Consultorías y reforzamientos sin asignar</small>
           </div>
         </section>
-        <div class="main-grid">
-          <aside class="panel controls">
-            <div class="panel-title">Parámetros</div>
-            <label for="campus">Campus</label>
-            <select id="campus">
-              <option value="Santiago Vitacura">Santiago Vitacura</option>
-              <option value="Santiago San Joaquín">Santiago San Joaquín</option>
+        <section class="panel schedule-panel">
+          <div class="panel-title">
+            <span>Horario semanal</span>
+            <span class="quiet" id="calendar-caption">
+              Sin recomendaciones
+            </span>
+          </div>
+          <div class="toolbar">
+            <select id="scenario" aria-label="Propuesta">
+              <option value="ideal">Ideal académica</option>
+              <option value="factible">Con tutores</option>
             </select>
-            <label for="period">Período</label>
-            <select id="period">
-              <option>2027-1</option>
-            </select>
-            <div class="sectionline"></div>
-            <div class="sectionhead">Horario del CIAC</div>
-            <p class="micro">
-              Selecciona el primer y último bloque de funcionamiento de cada
-              día.
-            </p>
-            <div id="opening-hours"></div>
-            <div class="sectionline"></div>
-            <div class="sectionhead">Bloques disponibles</div>
-            <div class="field-two">
-              <div>
-                <label for="consult">Consultoría</label>
-                <input
-                  id="consult"
-                  type="number"
-                  min="0"
-                  max="45"
-                  placeholder="0"
-                />
-              </div>
-              <div>
-                <label for="reinforce">Reforzamiento</label>
-                <input
-                  id="reinforce"
-                  type="number"
-                  min="0"
-                  max="45"
-                  placeholder="0"
-                />
-              </div>
-            </div>
-            <details class="advanced">
-              <summary>Restricciones de atención (opcional)</summary>
-              <label>Días habilitados para actividades</label>
-              <div id="day-picks" class="day-picks"></div>
-              <div class="field-two">
-                <div>
-                  <label for="start-block">Desde bloque</label
-                  ><select id="start-block"></select>
-                </div>
-                <div>
-                  <label for="end-block">Hasta bloque</label
-                  ><select id="end-block"></select>
-                </div>
-              </div>
-              <div id="restrictions"></div>
-            </details>
-            <div class="sectionline"></div>
-            <div class="sectionhead">
-              Consultorías
-              <button id="add-profile" class="link-button">+ Perfil</button>
-            </div>
-            <p class="micro">
-              Define las disciplinas que puede combinar cada bloque.
-            </p>
-            <div id="profiles" class="profiles"></div>
-            <div class="sectionline"></div>
-            <div class="sectionhead">Reforzamientos</div>
-            <label for="reinforce-subjects">Asignaturas habilitadas</label>
-            <select
-              id="reinforce-subjects"
-              multiple
-              size="5"
-              title="Mantén Ctrl para seleccionar varias asignaturas"
-            ></select>
-            <p class="micro">
-              Ctrl + clic para seleccionar varias. Si no eliges ninguna, se
-              consideran todas las asignaturas identificadas.
-            </p>
-          </aside>
-          <section class="panel schedule-panel">
-            <div class="panel-title">
-              <span>Horario semanal</span>
-              <span class="quiet" id="calendar-caption">
-                Sin recomendaciones
-              </span>
-            </div>
-            <div class="toolbar">
-              <select id="scenario" aria-label="Propuesta">
-                <option value="ideal">Ideal académica</option>
-                <option value="factible">Con tutores</option>
-              </select>
-              <button id="compare" class="button outline small">
-                Comparar criterios
-              </button>
-              <button id="print" class="button outline small">
-                Imprimir / PDF
-              </button>
-            </div>
-            <div id="schedule" class="schedule-scroller"></div>
-            <div class="legend">
-              <span>
-                <i class="dot open"></i>
-                CIAC abierto
-              </span>
-              <span>
-                <i class="dot mat"></i>
-                Matemática
-              </span>
-              <span>
-                <i class="dot fis"></i>
-                Física
-              </span>
-              <span>
-                <i class="dot qui"></i>
-                Química
-              </span>
-              <span>
-                <i class="dot prog"></i>
-                Programación
-              </span>
-            </div>
-            <div class="result-note" id="result-note">
-              Cargando horarios académicos.
-            </div>
-          </section>
-        </div>
+            <button id="compare" class="button outline small">
+              Comparar criterios
+            </button>
+            <button id="print" class="button outline small">
+              Imprimir / PDF
+            </button>
+          </div>
+          <div id="schedule" class="schedule-scroller"></div>
+          <div class="legend">
+            <span>
+              <i class="dot open"></i>
+              CIAC abierto
+            </span>
+            <span>
+              <i class="dot mat"></i>
+              Matemática
+            </span>
+            <span>
+              <i class="dot fis"></i>
+              Física
+            </span>
+            <span>
+              <i class="dot qui"></i>
+              Química
+            </span>
+            <span>
+              <i class="dot prog"></i>
+              Programación
+            </span>
+          </div>
+          <div class="result-note" id="result-note">
+            Cargando horarios académicos.
+          </div>
+        </section>
         <section class="panel result-panel">
           <div class="panel-title">
             <span>Recomendaciones y justificación</span>

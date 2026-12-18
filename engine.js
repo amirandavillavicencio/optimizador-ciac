@@ -183,6 +183,101 @@
         : 0,
     };
   }
+  // The same parallel on different days represents distinct opportunities,
+  // not distinct people. Repeated windows on one day only add their incremental availability.
+  function assessment(model, item, previous = []) {
+    const day = item.slot.split(':')[0];
+    const weekly = coverage(model, previous, item.type).values;
+    const daily = coverage(
+      model,
+      previous.filter((x) => x.slot.split(':')[0] === day),
+      item.type
+    ).values;
+    const d = detail(model, item, weekly);
+    const dayDetail = detail(model, item, daily);
+    return {
+      ...d,
+      weeklyGain: d.reach * d.total,
+      dailyGain: dayDetail.reach * dayDetail.total,
+    };
+  }
+  function relevantGroups(model, config, type) {
+    if (!config) return model.groups;
+    if (type === 'reinforce' && config.subjects.length)
+      return model.groups.filter((g) => config.subjects.includes(g['course']));
+    if (
+      type === 'consult' &&
+      config.profiles.length &&
+      config.profiles.reduce((n, p) => n + p.qty, 0) === config.counts.consult
+    ) {
+      return model.groups.filter((g) =>
+        config.profiles.some((p) => p.areas.includes(g.area))
+      );
+    }
+    return model.groups;
+  }
+  function dailyCoverage(model, items, type, config = null) {
+    const relevant = new Set(relevantGroups(model, config, type));
+    let total = 0;
+    let reached = 0;
+    for (let day = 0; day < DAYS.length; day++) {
+      const values = coverage(
+        model,
+        items.filter((x) => Number(x.slot.split(':')[0]) === day),
+        type
+      ).values;
+      model.groups.forEach((g, i) => {
+        if (g.days.has(day) && relevant.has(g)) {
+          total += g.cupo;
+          reached += g.cupo * values[i];
+        }
+      });
+    }
+    return total ? (100 * reached) / total : 0;
+  }
+  function candidateKey(item) {
+    return [
+      item.type,
+      item.slot,
+      item.subject || (item.areas || []).join('/'),
+      item.profile || '',
+    ].join('|');
+  }
+  function candidatesFor(model, config, type) {
+    const active = AREAS.filter((a) => model.groups.some((g) => g.area === a));
+    const auto = active.flatMap((a, i) => [
+      [a],
+      ...active.slice(i + 1).map((b) => [a, b]),
+    ]);
+    if (type === 'consult') {
+      const profiles = [
+        ...config.profiles,
+        ...auto.map((areas) => ({
+          id: null,
+          areas,
+          qty: config.counts.consult,
+        })),
+      ];
+      return profiles.flatMap((p) =>
+        config.allowed.consult.map((slot) => ({
+          type,
+          slot,
+          areas: p.areas,
+          profile: p.id,
+        }))
+      );
+    }
+    return model.courses
+      .filter((c) => !config.subjects.length || config.subjects.includes(c.sig))
+      .flatMap((c) =>
+        config.allowed.reinforce.map((slot) => ({
+          type,
+          slot,
+          subject: c.sig,
+          areas: [c.area],
+        }))
+      );
+  }
   function validate(model, config, items, tutors, ideal = false) {
     const errors = [];
     const counts = { opening: 0, consult: 0, reinforce: 0 };
@@ -204,6 +299,9 @@
         continue;
       }
       counts[x.type]++;
+      if ((config.excluded || []).includes(candidateKey(x))) {
+        errors.push('Recomendación descartada');
+      }
       if (!config.allowed[x.type]?.includes(x.slot)) {
         errors.push('Bloque fuera del límite: ' + slotLabel(x.slot));
       }
@@ -218,6 +316,7 @@
       if (
         x.type === 'consult' &&
         (!x.areas?.length ||
+          x.areas.length > 2 ||
           x.areas.some((a) => !model.courses.some((c) => c.area === a)))
       ) {
         errors.push('Disciplina sin oferta');
@@ -244,21 +343,30 @@
       }
     }
     if (config.profiles.length) {
+      const reserved = config.profiles.reduce((n, p) => n + p.qty, 0);
+      const automated = items.filter(
+        (x) => x.type === 'consult' && x.profile == null
+      ).length;
+      if (automated > config.counts.consult - reserved) {
+        errors.push('Exceso de bloques automáticos; hay bloques reservados.');
+      }
       for (const p of config.profiles) {
         if (
           items.filter((x) => x.type === 'consult' && x.profile === p.id)
             .length > p.qty
         ) {
-          errors.push('Exceso del perfil de consultoría');
+          errors.push('Exceso de bloques reservados');
         }
       }
-      for (const x of items.filter((x) => x.type === 'consult')) {
+      for (const x of items.filter(
+        (x) => x.type === 'consult' && x.profile != null
+      )) {
         const p = config.profiles.find((p) => p.id === x.profile);
         if (
           !p ||
           p.areas.slice().sort().join() !== x.areas.slice().sort().join()
         ) {
-          errors.push('Perfil no válido');
+          errors.push('Disciplina distinta de la reserva');
         }
       }
     }
@@ -310,43 +418,13 @@
     );
   }
   function optimize(model, config, tutors, ideal = false, locked = []) {
-    const active = AREAS.filter((a) => model.courses.some((c) => c.area === a));
-    const profiles = config.profiles.length
-      ? config.profiles
-      : active.flatMap((a, i) => [
-          { id: null, areas: [a], qty: config.counts.consult },
-          ...active.slice(i + 1).map((b) => ({
-            id: null,
-            areas: [a, b],
-            qty: config.counts.consult,
-          })),
-        ]);
-    const subjects = model.courses.filter(
-      (c) => !config.subjects.length || config.subjects.includes(c.sig)
-    );
-    const weights = config.weights;
+    const weights = config.weights || [10, 20, 70];
     const denom = weights.reduce((a, b) => a + b, 0) || 1;
-    const allCandidates = [];
-    for (const p of profiles) {
-      for (const slot of config.allowed.consult) {
-        allCandidates.push({
-          type: 'consult',
-          slot,
-          areas: p.areas,
-          profile: p.id,
-        });
-      }
-    }
-    for (const c of subjects) {
-      for (const slot of config.allowed.reinforce) {
-        allCandidates.push({
-          type: 'reinforce',
-          slot,
-          subject: c.sig,
-          areas: [c.area],
-        });
-      }
-    }
+    const total = model.groups.reduce((n, g) => n + g.cupo, 0) || 1;
+    const allCandidates = {
+      consult: candidatesFor(model, config, 'consult'),
+      reinforce: candidatesFor(model, config, 'reinforce'),
+    };
     function run(order) {
       const result = [
         ...config.openingSlots.map((slot) => ({
@@ -360,57 +438,83 @@
       if (initial.length) {
         return { items: result, errors: initial };
       }
-      const getScore = (x, covered) => {
-        const d = detail(model, x, covered);
-        const relative = model.groups.reduce((n, g) => n + g.cupo, 0);
-        const reach = relative ? (d.reach * d.total) / relative : 0;
-        return (
-          (weights[0] * d.activity +
-            weights[1] * d.availability +
-            weights[2] * reach) /
-          denom
+      function fill(type, profile, quantity) {
+        const candidates = allCandidates[type].filter(
+          (c) => type !== 'consult' || c.profile === profile
         );
-      };
-      for (const type of order) {
-        while (
-          result.filter((x) => x.type === type).length < config.counts[type]
-        ) {
-          const covered = coverage(model, result, type).values;
+        const matchesProfile = (x) =>
+          x.type === type && (type !== 'consult' || x.profile === profile);
+        while (result.filter(matchesProfile).length < quantity) {
+          const weekly = coverage(model, result, type).values;
+          const daily = DAYS.map(
+            (_, day) =>
+              coverage(
+                model,
+                result.filter((x) => Number(x.slot.split(':')[0]) === day),
+                type
+              ).values
+          );
           let best = null;
           let value = -1;
-          const candidates = allCandidates.filter((c) => c.type === type);
+          let bestGain = -1;
+          let bestFresh = -1;
           for (const c of candidates) {
-            if (result.some((x) => x.type === type && x.slot === c.slot)) {
+            if (result.some((x) => x.type === type && x.slot === c.slot))
               continue;
-            }
-            if (!config.openingSlots.includes(c.slot)) {
+            if (
+              !config.openingSlots.includes(c.slot) ||
+              (config.excluded || []).includes(candidateKey(c))
+            )
               continue;
-            }
-            // Do not propose activities with no same-day available capacity in the proxy.
-            if (detail(model, c).free <= 0) {
-              continue;
-            }
+            const d = detail(model, c, weekly);
+            if (d.free <= 0) continue;
+            const dayGain =
+              detail(model, c, daily[Number(c.slot.split(':')[0])]).reach *
+              d.total;
+            const weekGain = d.reach * d.total;
+            // Absolute seat counts use a common denominator. A second session with
+            // the same opportunity on the same day cannot outrank fresh access solely
+            // because its small discipline has a high relative availability.
+            const gain = 0.65 * dayGain + 0.35 * weekGain;
+            const score =
+              (weights[0] * d.seats + weights[1] * d.free + weights[2] * gain) /
+              (denom * total);
             const matches = ideal
               ? [null]
               : tutors.filter((t) => eligible(t, c));
             for (const tutor of matches) {
               const x = { ...c, tutor: tutor?.id || null };
-              if (
-                validate(model, config, [...result, x], tutors, ideal).length
-              ) {
+              if (validate(model, config, [...result, x], tutors, ideal).length)
                 continue;
-              }
-              const score = getScore(x, covered);
-              if (score > value) {
+              const fresh = weights[2] > 0 && gain > 1e-8 ? 1 : 0;
+              if (
+                fresh > bestFresh ||
+                (fresh === bestFresh &&
+                  (score > value + 1e-12 ||
+                    (Math.abs(score - value) < 1e-12 && gain > bestGain)))
+              ) {
+                bestFresh = fresh;
                 value = score;
+                bestGain = gain;
                 best = x;
               }
             }
           }
-          if (!best) {
-            break;
-          }
+          if (!best) break;
           result.push(best);
+        }
+      }
+      for (const type of order) {
+        if (type === 'consult') {
+          for (const p of config.profiles) fill(type, p.id, p.qty);
+          fill(
+            type,
+            null,
+            config.counts.consult -
+              config.profiles.reduce((n, p) => n + p.qty, 0)
+          );
+        } else {
+          fill(type, null, config.counts[type]);
         }
       }
       return { items: result, errors: [] };
@@ -423,8 +527,11 @@
       return r.errors.length
         ? -1
         : r.items.length * 1000 +
-            ['opening', 'consult', 'reinforce'].reduce(
-              (n, t) => n + coverage(model, r.items, t).pct,
+            ['consult', 'reinforce'].reduce(
+              (n, t) =>
+                n +
+                coverage(model, r.items, t).pct +
+                dailyCoverage(model, r.items, t, config),
               0
             );
     }
@@ -436,6 +543,12 @@
         ['opening', 'consult', 'reinforce'].map((t) => [
           t,
           coverage(model, best.items, t).pct,
+        ])
+      ),
+      dailyCoverage: Object.fromEntries(
+        ['consult', 'reinforce'].map((t) => [
+          t,
+          dailyCoverage(model, best.items, t, config),
         ])
       ),
       missing: Object.fromEntries(
@@ -459,6 +572,11 @@
     parse,
     detail,
     coverage,
+    assessment,
+    dailyCoverage,
+    relevantGroups,
+    candidatesFor,
+    candidateKey,
     validate,
     optimize,
     areaFor,

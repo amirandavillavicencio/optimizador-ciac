@@ -81,6 +81,76 @@ for (const campus of Object.keys(data.horario_asignaturas)) {
       true
     ).length > 0
   );
+  // A partial reservation leaves remaining blocks to automatic recommendation.
+  const reservationCfg = {
+    ...cfg,
+    profiles: [{ id: 'reserved', areas: ['Matemática'], qty: 1 }],
+  };
+  const reserved = E.optimize(m, reservationCfg, [], true);
+  assert.equal(
+    reserved.items.filter(
+      (x) => x.type === 'consult' && x.profile === 'reserved'
+    ).length,
+    1
+  );
+  assert.equal(
+    reserved.items.filter((x) => x.type === 'consult' && x.profile === null)
+      .length,
+    3
+  );
+  assert.deepEqual(E.validate(m, reservationCfg, reserved.items, [], true), []);
+  const rejected = reserved.items.find(
+    (x) => x.type === 'consult' && x.profile === null
+  );
+  const alternative = E.optimize(
+    m,
+    { ...reservationCfg, excluded: [E.candidateKey(rejected)] },
+    [],
+    true
+  );
+  assert(
+    !alternative.items.some(
+      (x) => E.candidateKey(x) === E.candidateKey(rejected)
+    )
+  );
+  const oneDay = {
+    ...cfg,
+    counts: { opening: 10, consult: 1, reinforce: 0 },
+    weights: [10, 20, 70],
+  };
+  const one = E.optimize(m, oneDay, [], true);
+  assert.equal(one.items.filter((x) => x.type === 'consult').length, 1);
+  // With a single block the engine must not try to open or supply all weekdays.
+  assert.equal(
+    new Set(
+      one.items
+        .filter((x) => x.type === 'consult')
+        .map((x) => x.slot.split(':')[0])
+    ).size,
+    1
+  );
+  for (const x of Object.values(reserved.dailyCoverage))
+    assert(x >= 0 && x <= 100.00000001);
+  if (campus === 'Santiago Vitacura') {
+    const week = E.slots.filter((s) => {
+      const [day, b] = s.split(':').map(Number);
+      return E.BLOCKS.slice(1, day < 3 ? 7 : 6).includes(b);
+    });
+    const fullCfg = {
+      ...cfg,
+      openingSlots: week,
+      counts: { opening: week.length, consult: 10, reinforce: 0 },
+      allowed: { opening: week, consult: week, reinforce: week },
+      weights: [10, 20, 70],
+    };
+    const plan = E.optimize(m, fullCfg, [], true);
+    const previous = [];
+    assert.equal(plan.items.filter((x) => x.type === 'consult').length, 10);
+    for (const item of plan.items.filter((x) => x.type === 'consult')) {
+      assert(E.assessment(m, item, previous).dailyGain > 0);
+      previous.push(item);
+    }
+  }
   console.log(
     campus,
     m.courses.length,
