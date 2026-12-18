@@ -5,3 +5,4 @@
 
 ciac.compiled.js
 node_modules/
+!data/horarios-2027-1.json
