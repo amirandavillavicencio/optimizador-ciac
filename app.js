@@ -343,23 +343,53 @@ function updateModel() {
     notify(e.message, true);
   }
 }
-byId('json-file').onchange = async (e) => {
-  const file = e.target.files[0];
+function loadAcademicData(data, label) {
+  if (
+    !data.horario_asignaturas ||
+    !Object.keys(data.horario_asignaturas).length
+  ) {
+    throw Error('El JSON no contiene horario_asignaturas.');
+  }
+  raw = data;
+  loadedName = label;
+  byId('campus').innerHTML = options(
+    Object.keys(raw['horario_asignaturas']).map((campus) => [campus, campus]),
+    [byId('campus').value]
+  );
+  updateModel();
+}
+
+async function loadDefaultData() {
+  try {
+    const response = await window.fetch('data/horarios-2027-1.json');
+    if (!response.ok) {
+      throw Error('No se pudo obtener el archivo académico.');
+    }
+    const data = await response.json();
+    // No reemplazar una carga manual iniciada durante la descarga.
+    if (!raw && !manualUploadStarted) {
+      loadAcademicData(data, 'Horarios académicos');
+    }
+  } catch (error) {
+    if (!raw && !manualUploadStarted) {
+      notify(
+        'No se pudieron cargar los horarios incluidos. Puedes cargar el JSON manualmente.',
+        true
+      );
+    }
+  }
+}
+
+let manualUploadStarted = false;
+byId('json-file').onchange = async (event) => {
+  const file = event.target.files[0];
   if (!file) {
     return;
   }
+  manualUploadStarted = true;
   try {
-    const d = JSON.parse(await file.text());
-    if (!d.horario_asignaturas || !Object.keys(d.horario_asignaturas).length) {
-      throw Error('El JSON no contiene horario_asignaturas.');
-    }
-    raw = d;
-    loadedName = file.name;
-    byId('campus').innerHTML = options(
-      Object.keys(raw['horario_asignaturas']).map((c) => [c, c]),
-      [byId('campus').value]
-    );
-    updateModel();
+    const data = JSON.parse(await file.text());
+    loadAcademicData(data, file.name);
     if (model) {
       notify(
         'Archivo cargado: ' +
@@ -367,10 +397,11 @@ byId('json-file').onchange = async (e) => {
           ' asignaturas del foco CIAC. Los datos se procesan en este navegador.'
       );
     }
-  } catch (err) {
-    notify('No se pudo leer el archivo: ' + err.message, true);
+  } catch (error) {
+    notify('No se pudo leer el archivo: ' + error.message, true);
+  } finally {
+    event.target.value = '';
   }
-  e.target.value = '';
 };
 byId('import-data').onclick = () => byId('json-file').click();
 byId('campus').onchange = updateModel;
@@ -538,8 +569,9 @@ function renderResult() {
   if (!solution) {
     byId('recommendations').className = 'empty-area';
     byId('recommendations').textContent = 'Aún no hay propuestas calculadas.';
-    byId('result-note').textContent =
-      'Carga el JSON académico y define tus recursos para calcular la planificación.';
+    byId('result-note').textContent = model
+      ? 'Define tus recursos para calcular la planificación.'
+      : 'Esperando los horarios académicos.';
     return;
   }
   const missing = Object.entries(solution.missing)
@@ -1014,3 +1046,4 @@ renderLimits();
 renderProfiles();
 renderTutors();
 renderResult();
+loadDefaultData();
