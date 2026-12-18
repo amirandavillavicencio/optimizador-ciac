@@ -6,7 +6,7 @@ Planificador académico estático para GitHub Pages. No necesita servidor, insta
 
 ## Uso
 
-1. Carga el JSON de horarios académicos en el navegador. Selecciona campus y período.
+1. Los horarios 2027-1 se cargan automáticamente. Selecciona campus y período. Puedes reemplazar el archivo desde el navegador.
 2. Indica la cantidad de bloques de apertura, consultoría y reforzamiento, días, rangos y restricciones por día/recurso. Cada bloque CIAC corresponde a dos bloques numerados consecutivos; almuerzo es una franja independiente sin numeración académica. Verifica esta equivalencia antes de planificar.
 3. Define perfiles de consultoría individuales o combinados, o deja que el motor los sugiera. Selecciona las asignaturas de reforzamiento, o permite la selección automática.
 4. Registra tutores con carrera, competencias, disponibilidad confirmada, horario académico opcional y cargas máximas. El equipo queda almacenado en el navegador por campus y período.
@@ -33,7 +33,7 @@ En Settings → Pages, selecciona Deploy from a branch, main y /(root). La dispo
 
 `node test-engine.cjs /ruta/al/archivo-academico.json`
 
-La prueba usa el JSON local y verifica los dos campus, la cobertura, el respeto de restricciones, la asignación de tutores y los bloques fijados. El JSON académico y los registros personales no forman parte del repositorio.
+La prueba usa el JSON local y verifica los dos campus, la cobertura, el respeto de restricciones, la asignación de tutores y los bloques fijados. El archivo `data/horarios-2027-1.json` incluye la base académica de Vitacura y San Joaquín capturada el 18/12/2026, sin los campos de profesores. Conserva los paralelos, cupos, días, bloques, salas y mallas. Los registros de tutores no forman parte del repositorio.
 
 ## Revisión del código
 
