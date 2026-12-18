@@ -1,82 +1,1016 @@
 'use strict';
-const E=CIAC,$=id=>document.getElementById(id), q=(s,p=document)=>[...p.querySelectorAll(s)];
-const TYPES=['opening','consult','reinforce'], names={opening:'Apertura',consult:'Consultoría',reinforce:'Reforzamiento'}, short=['MAT','FIS','QUI','PROG'], cls=['mat','fis','qui','prog'];
-const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const options=(items,selected=[])=>items.map(([v,t])=>'<option value="'+esc(v)+'" '+(selected.includes(String(v))?'selected':'')+'>'+esc(t)+'</option>').join('');
-const selected=id=>[...$(id).selectedOptions].map(o=>o.value);
-const num=id=>$(id).value===''?null:Number($(id).value);
-const uid=()=>crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random());
-let raw=null, model=null, tutors=[], profiles=[], days=[0,1,2,3,4], limits={}, plans={}, solution=null, locked=[], editing=null, draftSlots=[], loadedName='';
-try{const saved=JSON.parse(localStorage.getItem('ciac-settings-v1')||'{}');tutors=Array.isArray(saved.tutors)?saved.tutors:[];profiles=Array.isArray(saved.profiles)?saved.profiles:[];days=saved.days||days;limits=saved.limits||{};for(const [id,v] of Object.entries(saved.fields||{})){if($(id))$(id).type==='checkbox'?$(id).checked=v:$(id).value=v;}}catch(e){}
-function persist(){try{localStorage.setItem('ciac-settings-v1',JSON.stringify({tutors,profiles,days,limits,fields:Object.fromEntries(['campus','opening','consult','reinforce','target','require-opening','weight-activity','weight-availability','weight-reach'].map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]))}));}catch(e){notify('No se pudo guardar la configuración local.',true);}}
-function notify(s,warning=false){$('alerts').innerHTML=s?'<div class="'+(warning?'warn':'info')+'">'+esc(s)+'</div>':'';}
-function invalidate(){solution=null;plans={};locked=[];renderResult();persist();}
-function tableGrid(content,asTutor=false){return '<div class="timetable '+(asTutor?'tutor-grid':'')+'"><div class="cell weekday">Bloque</div>'+E.DAYS.map(d=>'<div class="cell weekday">'+d+'</div>').join('')+E.BLOCKS.map(b=>'<div class="cell time-cell">'+E.blockLabel(b)+'</div>'+E.DAYS.map((_,d)=>content(d+':'+b)).join('')).join('')+'</div>';}
-function renderDays(){ $('day-picks').innerHTML=E.DAYS.map((d,i)=>'<button type="button" data-day="'+i+'" class="'+(days.includes(i)?'selected':'')+'">'+d.slice(0,3)+'</button>').join('');q('[data-day]').forEach(b=>b.onclick=()=>{const d=+b.dataset.day;days=days.includes(d)?days.filter(x=>x!==d):[...days,d];renderDays();invalidate();});}
-function renderLimits(){ $('restrictions').innerHTML=TYPES.map(t=>'<fieldset><legend>'+names[t]+'</legend>'+E.DAYS.map((d,i)=>'<div class="limit-row"><span>'+d.slice(0,3)+'</span>'+['start','end'].map(k=>'<select aria-label="'+esc(names[t]+' '+d+' '+k)+'" data-limit="'+t+':'+i+':'+k+'"><option value="">General</option>'+options(E.BLOCKS.map(b=>[b,E.blockLabel(b)]),[String(limits[t+':'+i+':'+k]??'')])+'</select>').join('')+'</div>').join('')+'</fieldset>').join('');q('[data-limit]').forEach(el=>{el.value=limits[el.dataset.limit]??'';el.onchange=()=>{limits[el.dataset.limit]=el.value;invalidate();};});}
-function renderProfiles(){ $('profiles').innerHTML=profiles.length?profiles.map((p,i)=>'<div class="profile"><div class="profile-head">Perfil '+(i+1)+' <button type="button" data-remove-profile="'+i+'" aria-label="Eliminar perfil">×</button></div><div class="tags">'+E.AREAS.map(a=>'<button type="button" class="tag '+(p.areas.includes(a)?'active':'')+'" data-profile="'+i+'" data-area="'+esc(a)+'">'+esc(a)+'</button>').join('')+'</div><input type="number" min="1" max="45" data-profile-qty="'+i+'" value="'+esc(p.qty)+'" aria-label="Bloques de este perfil"></div>').join(''):'<p class="micro">Distribución automática entre disciplinas y combinaciones de hasta dos áreas.</p>';
- q('[data-remove-profile]').forEach(b=>b.onclick=()=>{profiles.splice(+b.dataset.removeProfile,1);renderProfiles();invalidate();});
- q('[data-profile]').forEach(b=>b.onclick=()=>{const p=profiles[+b.dataset.profile],a=b.dataset.area;p.areas=p.areas.includes(a)?p.areas.filter(x=>x!==a):[...p.areas,a];renderProfiles();invalidate();});
- q('[data-profile-qty]').forEach(b=>b.onchange=()=>{profiles[+b.dataset.profileQty].qty=+b.value;invalidate();});}
-function getConfig(){
- const counts=Object.fromEntries(TYPES.map(t=>[t,num(t)??0]));if(Object.values(counts).some(x=>!Number.isInteger(x)||x<0||x>45))throw Error('Ingresa cantidades enteras entre 0 y 45.');
- if(!Object.values(counts).some(Boolean))throw Error('Configura al menos un bloque.');
- if(!days.length)throw Error('Selecciona al menos un día.');
- const allowed={};for(const t of TYPES){allowed[t]=[];for(const d of days){
- const start=limits[t+':'+d+':start']||$('start-block').value,end=limits[t+':'+d+':end']||$('end-block').value;
- const a=E.BLOCKS.indexOf(+start),b=E.BLOCKS.indexOf(+end);if(a>b)throw Error('Límite invertido: '+names[t]+' '+E.DAYS[d]);allowed[t].push(...E.BLOCKS.slice(a,b+1).map(x=>d+':'+x));
- }}
- if(profiles.length&&(profiles.some(p=>!p.areas.length||!Number.isInteger(p.qty)||p.qty<1)||profiles.reduce((n,p)=>n+p.qty,0)!==counts.consult))throw Error('Los perfiles deben tener disciplinas y sumar exactamente los bloques de consultoría.');
- const weights=['activity','availability','reach'].map(k=>+ $('weight-'+k).value);if(!weights.some(Boolean))throw Error('Define al menos una ponderación mayor a cero.');
- const target=num('target');if(target!==null&&(target<0||target>100))throw Error('Objetivo entre 0 y 100.');
- return {counts,allowed,inside:$('require-opening').checked,profiles:profiles.map(p=>({...p})),subjects:selected('reinforce-subjects'),weights,target};
+const engine = window.CIAC;
+const byId = (id) => document.getElementById(id);
+const queryAll = (s, p = document) => [...p.querySelectorAll(s)];
+const TYPES = ['opening', 'consult', 'reinforce'];
+const RESOURCE_NAMES = {
+  opening: 'Apertura',
+  consult: 'Consultoría',
+  reinforce: 'Reforzamiento',
+};
+const AREA_ABBREVIATIONS = ['MAT', 'FIS', 'QUI', 'PROG'];
+const AREA_CLASSES = ['mat', 'fis', 'qui', 'prog'];
+const escapeHtml = (v) =>
+  String(v ?? '').replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
+        c
+      ]
+  );
+const options = (items, selected = []) =>
+  items
+    .map(
+      ([v, t]) =>
+        '<option value="' +
+        escapeHtml(v) +
+        '" ' +
+        (selected.includes(String(v)) ? 'selected' : '') +
+        '>' +
+        escapeHtml(t) +
+        '</option>'
+    )
+    .join('');
+const selected = (id) => [...byId(id).selectedOptions].map((o) => o.value);
+const readNumber = (id) =>
+  byId(id).value === '' ? null : Number(byId(id).value);
+const createId = () =>
+  crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random());
+let raw = null;
+let model = null;
+let tutors = [];
+let profiles = [];
+let days = [0, 1, 2, 3, 4];
+let limits = {};
+let plans = {};
+let solution = null;
+let locked = [];
+let editing = null;
+let draftSlots = [];
+let loadedName = '';
+try {
+  const saved = JSON.parse(
+    window.localStorage.getItem('ciac-settings-v1') || '{}'
+  );
+  tutors = Array.isArray(saved.tutors) ? saved.tutors : [];
+  profiles = Array.isArray(saved.profiles) ? saved.profiles : [];
+  days = saved.days || days;
+  limits = saved.limits || {};
+  for (const [id, v] of Object.entries(saved.fields || {})) {
+    if (byId(id)) {
+      byId(id).type === 'checkbox'
+        ? (byId(id).checked = v)
+        : (byId(id).value = v);
+    }
+  }
+} catch (e) {}
+function persist() {
+  try {
+    window.localStorage.setItem(
+      'ciac-settings-v1',
+      JSON.stringify({
+        tutors,
+        profiles,
+        days,
+        limits,
+        fields: Object.fromEntries(
+          [
+            'campus',
+            'opening',
+            'consult',
+            'reinforce',
+            'target',
+            'require-opening',
+            'weight-activity',
+            'weight-availability',
+            'weight-reach',
+          ].map((id) => [
+            id,
+            byId(id).type === 'checkbox' ? byId(id).checked : byId(id).value,
+          ])
+        ),
+      })
+    );
+  } catch (e) {
+    notify('No se pudo guardar la configuración local.', true);
+  }
 }
-function updateModel(){
- if(!raw)return;try{
- const campus=$('campus').value,periods=Object.keys(raw.horario_asignaturas?.[campus]?.Diurna||{});if(!periods.length)throw Error('Sin períodos para ese campus.');
- const old=$('period').value;$('period').innerHTML=options(periods.map(x=>[x,x]),[old]);model=E.parse(raw,campus,$('period').value);
- $('data-status').textContent=loadedName+' · '+model.period;$('data-status').classList.add('ready');
- $('reinforce-subjects').innerHTML=options(model.courses.map(c=>[c.sig,c.sig+' · '+c.name]));$('career-options').innerHTML=options(model.careers.map(c=>[c,c]));renderAnalysis();invalidate();
- }catch(e){model=null;notify(e.message,true);}}
-$('json-file').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{const d=JSON.parse(await file.text());if(!d.horario_asignaturas||!Object.keys(d.horario_asignaturas).length)throw Error('El JSON no contiene horario_asignaturas.');raw=d;loadedName=file.name;$('campus').innerHTML=options(Object.keys(raw.horario_asignaturas).map(c=>[c,c]),[$('campus').value]);updateModel();if(model)notify('Archivo cargado: '+model.courses.length+' asignaturas del foco CIAC. Los datos se procesan en este navegador.');}catch(err){notify('No se pudo leer el archivo: '+err.message,true);}e.target.value='';};
-$('import-data').onclick=()=>$('json-file').click();
-$('campus').onchange=updateModel;$('period').onchange=updateModel;
-function renderAnalysis(){if(!model)return;const rows=E.AREAS.map(a=>{const cs=model.courses.filter(c=>c.area===a);const gs=model.groups.filter(g=>g.area===a);return {a,cs,gs,seats:gs.reduce((n,g)=>n+g.cupo,0)};});
- $('analysis-body').className='';$('analysis-body').innerHTML='<div class="analysis-grid">'+rows.map(r=>'<div class="discipline-card"><span>'+esc(r.a)+'</span><strong>'+r.gs.length+'</strong><span>paralelos base con horario · '+r.seats+' cupos</span></div>').join('')+'</div><div class="table-wrap"><table class="analysis-table"><thead><tr><th>Disciplina</th>'+E.DAYS.map(d=>'<th>'+d+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr><td>'+r.a+'</td>'+E.DAYS.map((_,d)=>{const n=r.gs.filter(g=>g.days.has(d)).length;return '<td style="background:rgba(96,91,196,'+(r.gs.length?0.22*n/r.gs.length:0)+')">'+n+'</td>';}).join('')+'</tr>').join('')+'</tbody></table></div><p class="result-note">Paralelos base distintos por día. Un paralelo puede aparecer en varios días. Cupos no equivalen a personas.</p><div class="table-wrap"><table class="analysis-table"><thead><tr><th>Sigla</th><th>Asignatura</th><th>Disciplina</th><th>Paralelos</th><th>Cupos</th></tr></thead><tbody>'+model.courses.map(c=>'<tr><td>'+esc(c.sig)+'</td><td>'+esc(c.name)+'</td><td>'+esc(c.area)+'</td><td>'+c.parallels.length+'</td><td>'+c.parallels.reduce((n,p)=>n+p.cupo,0)+'</td></tr>').join('')+'</tbody></table></div>';
+function notify(s, warning = false) {
+  byId('alerts').innerHTML = s
+    ? '<div class="' +
+      (warning ? 'warn' : 'info') +
+      '">' +
+      escapeHtml(s) +
+      '</div>'
+    : '';
 }
-function compute(){if(!model){notify('Carga el JSON académico primero.',true);return;}try{const cfg=getConfig();const team=tutors.filter(t=>t.campus===model.campus&&t.period===model.period);plans={ideal:E.optimize(model,cfg,team,true),factible:E.optimize(model,cfg,team,false)};if(locked.length){const key=$('scenario').value;plans[key]=E.optimize(model,cfg,team,key==='ideal',locked);}
- if(!team.length&&!locked.length)$('scenario').value='ideal';else if(!locked.length)$('scenario').value='factible';solution=plans[$('scenario').value];renderResult();notify('');}catch(e){notify(e.message,true);}}
-$('generate').onclick=compute;
-$('scenario').onchange=()=>{locked=[];solution=plans[$('scenario').value]||null;renderResult();};
-function titleFor(x){return x.type==='opening'?'Apertura':x.type==='consult'?x.areas.map(a=>short[E.AREAS.indexOf(a)]).join(' / '):x.subject;}
-function renderResult(){
- const items=solution?.items||[];for(const t of TYPES)$('metric-'+t).textContent=solution?items.filter(x=>x.type===t).length+' / '+(num(t)||0):'—';
- $('metric-coverage').textContent=solution?solution.coverage.opening.toFixed(1)+'%':'—';
- $('schedule').innerHTML=tableGrid(s=>'<div class="cell" data-slot="'+s+'">'+items.map((x,i)=>x.slot===s?'<button class="block-chip chip-'+(x.type==='opening'?'opening':cls[E.AREAS.indexOf(x.areas[0])])+'" data-edit="'+i+'" title="Editar bloque">'+esc(titleFor(x))+(x.type==='reinforce'?' · Ref.':'')+(x.tutor?'<small>'+esc(tutors.find(t=>t.id===x.tutor)?.name)+'</small>':'')+(locked.some(l=>l.type===x.type&&l.slot===x.slot)?' 🔒':'')+'</button>':'').join('')+'</div>');
- q('[data-edit]').forEach(b=>b.onclick=()=>editItem(+b.dataset.edit));
- $('download-results').disabled=!solution;$('calendar-caption').textContent=solution?(solution.ideal?'Ideal · sin tutores':'Factible · con tutores'):'Sin recomendaciones';
- if(!solution){$('recommendations').className='empty-area';$('recommendations').textContent='Aún no hay propuestas calculadas.';$('result-note').textContent='Carga el JSON académico y define tus recursos para calcular la planificación.';return;}
- const missing=Object.entries(solution.missing).filter(([,n])=>n).map(([t,n])=>names[t]+': '+n).join(', ');let cfg=getConfig();
- $('result-note').textContent=(missing?'Pendientes: '+missing+'. ':'Todos los bloques asignados. ')+(solution.errors||[]).join('; ')+' Cobertura académica por cupos-paralelo: '+TYPES.map(t=>names[t]+' '+solution.coverage[t].toFixed(1)+'%').join(' · ')+(cfg.target!==null?' Objetivo de apertura '+cfg.target+'%: '+(solution.coverage.opening>=cfg.target?'alcanzado.':'no alcanzado en esta propuesta.'):'');
- $('recommendations').className='';$('recommendations').innerHTML='<div class="table-wrap"><table class="recommend-table"><thead><tr><th>Horario</th><th>Recurso</th><th>Tutor</th><th>Paralelos del día</th><th>Cupos asociados</th><th>Disponibilidad estimada</th></tr></thead><tbody>'+items.slice().sort((a,b)=>E.slots.indexOf(a.slot)-E.slots.indexOf(b.slot)).map(x=>{const d=E.detail(model,x);return '<tr><td>'+esc(E.slotLabel(x.slot))+'</td><td>'+esc(names[x.type]+' · '+titleFor(x))+'</td><td>'+esc(tutors.find(t=>t.id===x.tutor)?.name||'—')+'</td><td>'+d.parallels+'</td><td>'+d.seats+'</td><td>'+ (d.availability*100).toFixed(1)+'%</td></tr>';}).join('')+'</tbody></table></div><p class="result-note">Disponibilidad: proporción de cupos del día sin clases del paralelo base, ajustada por cruces posibles de componentes. No incluye las inscripciones reales ni garantiza asistencia. La búsqueda es heurística, no certifica un óptimo global.</p>';
+function invalidate() {
+  solution = null;
+  plans = {};
+  locked = [];
+  renderResult();
+  persist();
 }
-function editItem(i){const x=solution.items[i],cfg=getConfig();const dialog=document.createElement('dialog');dialog.innerHTML='<form method="dialog" class="edit-form"><h2>Editar '+esc(titleFor(x))+'</h2><label>Bloque</label><select id="edit-slot">'+options(cfg.allowed[x.type].map(s=>[s,E.slotLabel(s)]),[x.slot])+'</select>'+(x.type!=='opening'&&!solution.ideal?'<label>Tutor</label><select id="edit-tutor">'+options(tutors.filter(t=>t.campus===model.campus&&t.period===model.period).map(t=>[t.id,t.name]),[x.tutor])+'</select>':'')+'<label class="checkline"><input type="checkbox" id="edit-lock" '+(locked.some(l=>l.type===x.type&&l.slot===x.slot)?'checked':'')+'> Fijar para el próximo cálculo</label><p id="edit-error" class="micro"></p><div class="dialog-foot"><button class="button outline" value="cancel">Cancelar</button><button class="button primary" id="edit-save" type="button">Guardar cambio</button></div></form>';document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();$('edit-save').onclick=()=>{const y={...x,slot:$('edit-slot').value,tutor:$('edit-tutor')?.value||x.tutor};const newItems=solution.items.map((a,j)=>j===i?y:a);const errs=E.validate(model,cfg,newItems,tutors,solution.ideal);if(errs.length){$('edit-error').textContent=errs.join(' · ');return;}locked=locked.filter(l=>!(l.type===x.type&&l.slot===x.slot));if($('edit-lock').checked){locked.push(y);if(cfg.inside&&y.type!=='opening'){const o=newItems.find(z=>z.type==='opening'&&z.slot===y.slot);if(o&&!locked.some(l=>l.type==='opening'&&l.slot===o.slot))locked.push(o);}}solution.items=newItems;solution.coverage=Object.fromEntries(TYPES.map(t=>[t,E.coverage(model,newItems,t).pct]));renderResult();dialog.close();};}
-$('compare').onclick=()=>{if(!model){notify('Carga los datos primero.',true);return;}try{const cfg=getConfig(),team=tutors.filter(t=>t.campus===model.campus&&t.period===model.period),criteria=[['Ponderación actual',cfg.weights],['Actividad',[100,0,0]],['Disponibilidad',[0,100,0]],['Cobertura adicional',[0,0,100]]],comparisons=[];for(const [label,w] of criteria)for(const ideal of [true,false])comparisons.push({label,result:E.optimize(model,{...cfg,weights:w},team,ideal),w});const dlg=document.createElement('dialog');dlg.innerHTML='<div class="edit-form"><h2>Comparativa de propuestas</h2><p class="micro">Las tres coberturas usan como denominador los cupos de todos los paralelos base del foco CIAC.</p><div class="table-wrap"><table class="recommend-table"><thead><tr><th>Criterio</th><th>Modalidad</th><th>Apertura</th><th>Consulta</th><th>Refuerzo</th><th>Pendientes</th><th></th></tr></thead><tbody>'+comparisons.map(({label,result:r},i)=>'<tr><td>'+label+'</td><td>'+(r.ideal?'Ideal':'Factible')+'</td>'+TYPES.map(t=>'<td>'+r.coverage[t].toFixed(1)+'%</td>').join('')+'<td>'+Object.values(r.missing).reduce((a,b)=>a+b,0)+'</td><td><button class="button small outline" data-choice="'+i+'">Elegir</button></td></tr>').join('')+'</tbody></table></div><button class="button outline" id="close-compare">Cerrar</button></div>';document.body.append(dlg);dlg.onclose=()=>dlg.remove();dlg.showModal();$('close-compare').onclick=()=>dlg.close();q('[data-choice]',dlg).forEach(b=>b.onclick=()=>{const c=comparisons[+b.dataset.choice];['activity','availability','reach'].forEach((k,i)=>{$('weight-'+k).value=c.w[i];$('weight-'+k+'-value').textContent=c.w[i];});locked=[];plans={};$('scenario').value=c.result.ideal?'ideal':'factible';plans[$('scenario').value]=c.result;solution=c.result;renderResult();persist();dlg.close();});}catch(e){notify(e.message,true);}};
-function download(name,content,type){const url=URL.createObjectURL(new Blob([content],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-$('download-results').onclick=()=>{if(!solution)return;download('planificacion-ciac.json',JSON.stringify({campus:model.campus,period:model.period,sourceDate:model.date,config:getConfig(),solution,items:solution.items.map(x=>({...x,tutorName:tutors.find(t=>t.id===x.tutor)?.name||null}))},null,2),'application/json');};
-$('print').onclick=()=>window.print();
-function renderTutors(){ $('tutor-total').textContent=tutors.length;$('tutor-list').innerHTML=tutors.length?tutors.map((t,i)=>'<article class="tutor-card"><h2>'+esc(t.name)+'</h2><p>'+esc(t.career)+' · '+esc(t.campus)+'</p><div class="tags">'+t.areas.map(a=>'<span class="tag active">'+esc(a)+'</span>').join('')+t.subjects.map(a=>'<span class="tag">'+esc(a)+'</span>').join('')+'</div><div class="stats"><span><b>'+t.max+'</b>Máximo semanal</span><span><b>'+t.slots.length+'</b>Disponibles</span></div><div class="tutor-actions"><button class="button outline small" data-tutor-edit="'+i+'">Editar</button><button class="button outline small" data-tutor-remove="'+i+'">Eliminar</button></div></article>').join(''):'<p class="empty-area">Aún no has registrado tutores.</p>';q('[data-tutor-edit]').forEach(b=>b.onclick=()=>openTutor(+b.dataset.tutorEdit));q('[data-tutor-remove]').forEach(b=>b.onclick=()=>{if(confirm('¿Eliminar este tutor?')){tutors.splice(+b.dataset.tutorRemove,1);invalidate();renderTutors();}});}
-function blocked(){const sels=selected('tutor-classes');return new Set(model?model.all.flatMap(c=>c.parallels.filter(p=>sels.includes(p.id)).flatMap(p=>[...p.busy])):[]);}
-function renderAvailability(){const busy=blocked();draftSlots=draftSlots.filter(s=>!busy.has(s));$('tutor-availability').innerHTML=tableGrid(s=>'<button type="button" class="cell '+(draftSlots.includes(s)?'is-available':'')+'" data-av="'+s+'" '+(busy.has(s)?'disabled title="Clase del tutor"':'')+' aria-label="'+esc(E.slotLabel(s))+'">'+(busy.has(s)?'Clase':'')+'</button>',true);q('[data-av]').forEach(b=>b.onclick=()=>{const s=b.dataset.av;draftSlots=draftSlots.includes(s)?draftSlots.filter(x=>x!==s):[...draftSlots,s];renderAvailability();});}
-function openTutor(i=null){if(!model){notify('Carga el JSON antes de registrar tutores.',true);q('.tab')[0].click();return;}editing=i;const t=i===null?null:tutors[i];if(t&&(t.campus!==model.campus||t.period!==model.period)){alert('Selecciona primero el campus y período del tutor en Planificación.');return;}
- $('tutor-dialog-title').textContent=t?'Editar tutor':'Registrar tutor';$('tutor-name').value=t?.name||'';$('tutor-career').value=t?.career||'';$('tutor-consult').checked=t?t.roles.includes('consult'):true;$('tutor-reinforce').checked=!!t?.roles.includes('reinforce');$('tutor-areas').innerHTML=E.AREAS.map(a=>'<label class="checkline"><input type="checkbox" value="'+esc(a)+'" '+(t?.areas.includes(a)?'checked':'')+'>'+esc(a)+'</label>').join('');$('tutor-subjects').innerHTML=options(model.courses.map(c=>[c.sig,c.sig+' · '+c.name]),t?.subjects||[]);$('tutor-classes').innerHTML=options(model.all.flatMap(c=>c.parallels.map(p=>[p.id,c.sig+' · '+p.parallel+' · '+c.name])),t?.classes||[]);
- for(const [id,v] of Object.entries({'tutor-max':t?.max,'tutor-max-day':t?.daily,'tutor-max-consult':t?.limits?.consult,'tutor-max-reinforce':t?.limits?.reinforce,'tutor-consecutive':t?.consecutive}))$(id).value=v??'';
- draftSlots=t?.slots.slice()||[];renderAvailability();$('tutor-dialog').showModal();}
-$('tutor-classes').onchange=renderAvailability;$('add-tutor').onclick=()=>openTutor();$('close-tutor').onclick=$('cancel-tutor').onclick=()=>$('tutor-dialog').close();
-$('tutor-form').onsubmit=e=>{e.preventDefault();const roles=[...($('tutor-consult').checked?['consult']:[]),...($('tutor-reinforce').checked?['reinforce']:[])],areas=q('#tutor-areas input:checked').map(x=>x.value),subjects=selected('tutor-subjects');if(!roles.length||(roles.includes('consult')&&!areas.length)||(roles.includes('reinforce')&&!subjects.length)){alert('Completa funciones y competencias.');return;}const t={id:editing===null?uid():tutors[editing].id,name:$('tutor-name').value.trim(),career:$('tutor-career').value.trim(),campus:model.campus,period:model.period,roles,areas,subjects,classes:selected('tutor-classes'),slots:draftSlots.slice(),max:num('tutor-max'),daily:num('tutor-max-day'),consecutive:num('tutor-consecutive'),limits:{consult:num('tutor-max-consult'),reinforce:num('tutor-max-reinforce')}};if(!t.name||!t.career||!draftSlots.length||[t.max,t.daily,t.consecutive,...Object.values(t.limits)].some(n=>n!==null&&(!Number.isInteger(n)||n<0))){alert('Completa nombre, carrera, disponibilidad y límites enteros.');return;}if(editing===null)tutors.push(t);else tutors[editing]=t;$('tutor-dialog').close();renderTutors();invalidate();};
-q('.tab').forEach(b=>b.onclick=()=>{q('.tab').forEach(x=>x.classList.toggle('active',x===b));q('.view').forEach(x=>x.classList.toggle('active',x.id==='view-'+b.dataset.view));});
-for(const id of ['start-block','end-block'])$(id).innerHTML=options(E.BLOCKS.map(b=>[b,E.blockLabel(b)]),[id==='start-block'?'3':'11']);
-for(const id of ['opening','consult','reinforce','target','start-block','end-block','require-opening','reinforce-subjects'])$(id).onchange=invalidate;
-for(const k of ['activity','availability','reach']){$('weight-'+k+'-value').textContent=$('weight-'+k).value;$('weight-'+k).oninput=()=>{$('weight-'+k+'-value').textContent=$('weight-'+k).value;};$('weight-'+k).onchange=invalidate;}
-$('add-profile').onclick=()=>{profiles.push({id:uid(),areas:[],qty:1});renderProfiles();invalidate();};
-renderDays();renderLimits();renderProfiles();renderTutors();renderResult();
+function tableGrid(content, asTutor = false) {
+  return (
+    '<div class="timetable ' +
+    (asTutor ? 'tutor-grid' : '') +
+    '"><div class="cell weekday">Bloque</div>' +
+    engine.DAYS.map((d) => '<div class="cell weekday">' + d + '</div>').join(
+      ''
+    ) +
+    engine.BLOCKS.map(
+      (b) =>
+        '<div class="cell time-cell">' +
+        engine.blockLabel(b) +
+        '</div>' +
+        engine.DAYS.map((_, d) => content(d + ':' + b)).join('')
+    ).join('') +
+    '</div>'
+  );
+}
+function renderDays() {
+  byId('day-picks').innerHTML = engine.DAYS.map(
+    (d, i) =>
+      '<button type="button" data-day="' +
+      i +
+      '" class="' +
+      (days.includes(i) ? 'selected' : '') +
+      '">' +
+      d.slice(0, 3) +
+      '</button>'
+  ).join('');
+  queryAll('[data-day]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const d = +b.dataset['day'];
+        days = days.includes(d) ? days.filter((x) => x !== d) : [...days, d];
+        renderDays();
+        invalidate();
+      })
+  );
+}
+function renderLimits() {
+  byId('restrictions').innerHTML = TYPES.map(
+    (t) =>
+      '<fieldset><legend>' +
+      RESOURCE_NAMES[t] +
+      '</legend>' +
+      engine.DAYS.map(
+        (d, i) =>
+          '<div class="limit-row"><span>' +
+          d.slice(0, 3) +
+          '</span>' +
+          ['start', 'end']
+            .map(
+              (k) =>
+                '<select aria-label="' +
+                escapeHtml(RESOURCE_NAMES[t] + ' ' + d + ' ' + k) +
+                '" data-limit="' +
+                t +
+                ':' +
+                i +
+                ':' +
+                k +
+                '"><option value="">General</option>' +
+                options(
+                  engine.BLOCKS.map((b) => [b, engine.blockLabel(b)]),
+                  [String(limits[t + ':' + i + ':' + k] ?? '')]
+                ) +
+                '</select>'
+            )
+            .join('') +
+          '</div>'
+      ).join('') +
+      '</fieldset>'
+  ).join('');
+  queryAll('[data-limit]').forEach((el) => {
+    el.value = limits[el.dataset['limit']] ?? '';
+    el.onchange = () => {
+      limits[el.dataset['limit']] = el.value;
+      invalidate();
+    };
+  });
+}
+function renderProfiles() {
+  byId('profiles').innerHTML = profiles.length
+    ? profiles
+        .map(
+          (p, i) =>
+            '<div class="profile"><div class="profile-head">Perfil ' +
+            (i + 1) +
+            ' <button type="button" data-remove-profile="' +
+            i +
+            '" aria-label="Eliminar perfil">×</button></div><div class="tags">' +
+            engine.AREAS.map(
+              (a) =>
+                '<button type="button" class="tag ' +
+                (p.areas.includes(a) ? 'active' : '') +
+                '" data-profile="' +
+                i +
+                '" data-area="' +
+                escapeHtml(a) +
+                '">' +
+                escapeHtml(a) +
+                '</button>'
+            ).join('') +
+            '</div><input type="number" min="1" max="45" data-profile-qty="' +
+            i +
+            '" value="' +
+            escapeHtml(p.qty) +
+            '" aria-label="Bloques de este perfil"></div>'
+        )
+        .join('')
+    : '<p class="micro">Distribución automática entre disciplinas y combinaciones de hasta dos áreas.</p>';
+  queryAll('[data-remove-profile]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        profiles.splice(+b.dataset['removeProfile'], 1);
+        renderProfiles();
+        invalidate();
+      })
+  );
+  queryAll('[data-profile]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const p = profiles[+b.dataset['profile']];
+        const a = b.dataset['area'];
+        p.areas = p.areas.includes(a)
+          ? p.areas.filter((x) => x !== a)
+          : [...p.areas, a];
+        renderProfiles();
+        invalidate();
+      })
+  );
+  queryAll('[data-profile-qty]').forEach(
+    (b) =>
+      (b.onchange = () => {
+        profiles[+b.dataset['profileQty']].qty = +b.value;
+        invalidate();
+      })
+  );
+}
+function getConfig() {
+  const counts = Object.fromEntries(TYPES.map((t) => [t, readNumber(t) ?? 0]));
+  if (
+    Object.values(counts).some((x) => !Number.isInteger(x) || x < 0 || x > 45)
+  ) {
+    throw Error('Ingresa cantidades enteras entre 0 y 45.');
+  }
+  if (!Object.values(counts).some(Boolean)) {
+    throw Error('Configura al menos un bloque.');
+  }
+  if (!days.length) {
+    throw Error('Selecciona al menos un día.');
+  }
+  const allowed = {};
+  for (const t of TYPES) {
+    allowed[t] = [];
+    for (const d of days) {
+      const start = limits[t + ':' + d + ':start'] || byId('start-block').value;
+      const end = limits[t + ':' + d + ':end'] || byId('end-block').value;
+      const a = engine.BLOCKS.indexOf(+start);
+      const b = engine.BLOCKS.indexOf(+end);
+      if (a > b) {
+        throw Error(
+          'Límite invertido: ' + RESOURCE_NAMES[t] + ' ' + engine.DAYS[d]
+        );
+      }
+      allowed[t].push(...engine.BLOCKS.slice(a, b + 1).map((x) => d + ':' + x));
+    }
+  }
+  if (
+    profiles.length &&
+    (profiles.some(
+      (p) => !p.areas.length || !Number.isInteger(p.qty) || p.qty < 1
+    ) ||
+      profiles.reduce((n, p) => n + p.qty, 0) !== counts.consult)
+  ) {
+    throw Error(
+      'Los perfiles deben tener disciplinas y sumar exactamente los bloques de consultoría.'
+    );
+  }
+  const weights = ['activity', 'availability', 'reach'].map(
+    (k) => +byId('weight-' + k).value
+  );
+  if (!weights.some(Boolean)) {
+    throw Error('Define al menos una ponderación mayor a cero.');
+  }
+  const target = readNumber('target');
+  if (target !== null && (target < 0 || target > 100)) {
+    throw Error('Objetivo entre 0 y 100.');
+  }
+  return {
+    counts,
+    allowed,
+    inside: byId('require-opening').checked,
+    profiles: profiles.map((p) => ({ ...p })),
+    subjects: selected('reinforce-subjects'),
+    weights,
+    target,
+  };
+}
+function updateModel() {
+  if (!raw) {
+    return;
+  }
+  try {
+    const campus = byId('campus').value;
+    const periods = Object.keys(
+      raw['horario_asignaturas']?.[campus]?.Diurna || {}
+    );
+    if (!periods.length) {
+      throw Error('Sin períodos para ese campus.');
+    }
+    const old = byId('period').value;
+    byId('period').innerHTML = options(
+      periods.map((x) => [x, x]),
+      [old]
+    );
+    model = engine.parse(raw, campus, byId('period').value);
+    byId('data-status').textContent = loadedName + ' · ' + model.period;
+    byId('data-status').classList.add('ready');
+    byId('reinforce-subjects').innerHTML = options(
+      model.courses.map((c) => [c.sig, c.sig + ' · ' + c.name])
+    );
+    byId('career-options').innerHTML = options(
+      model.careers.map((c) => [c, c])
+    );
+    renderAnalysis();
+    invalidate();
+  } catch (e) {
+    model = null;
+    notify(e.message, true);
+  }
+}
+byId('json-file').onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) {
+    return;
+  }
+  try {
+    const d = JSON.parse(await file.text());
+    if (!d.horario_asignaturas || !Object.keys(d.horario_asignaturas).length) {
+      throw Error('El JSON no contiene horario_asignaturas.');
+    }
+    raw = d;
+    loadedName = file.name;
+    byId('campus').innerHTML = options(
+      Object.keys(raw['horario_asignaturas']).map((c) => [c, c]),
+      [byId('campus').value]
+    );
+    updateModel();
+    if (model) {
+      notify(
+        'Archivo cargado: ' +
+          model.courses.length +
+          ' asignaturas del foco CIAC. Los datos se procesan en este navegador.'
+      );
+    }
+  } catch (err) {
+    notify('No se pudo leer el archivo: ' + err.message, true);
+  }
+  e.target.value = '';
+};
+byId('import-data').onclick = () => byId('json-file').click();
+byId('campus').onchange = updateModel;
+byId('period').onchange = updateModel;
+function renderAnalysis() {
+  if (!model) {
+    return;
+  }
+  const rows = engine.AREAS.map((a) => {
+    const cs = model.courses.filter((c) => c.area === a);
+    const gs = model.groups.filter((g) => g.area === a);
+    return { a, cs, gs, seats: gs.reduce((n, g) => n + g.cupo, 0) };
+  });
+  byId('analysis-body').className = '';
+  byId('analysis-body').innerHTML =
+    '<div class="analysis-grid">' +
+    rows
+      .map(
+        (r) =>
+          '<div class="discipline-card"><span>' +
+          escapeHtml(r.a) +
+          '</span><strong>' +
+          r.gs.length +
+          '</strong><span>paralelos base con horario · ' +
+          r.seats +
+          ' cupos</span></div>'
+      )
+      .join('') +
+    '</div><div class="table-wrap"><table class="analysis-table"><thead><tr><th>Disciplina</th>' +
+    engine.DAYS.map((d) => '<th>' + d + '</th>').join('') +
+    '</tr></thead><tbody>' +
+    rows
+      .map(
+        (r) =>
+          '<tr><td>' +
+          r.a +
+          '</td>' +
+          engine.DAYS.map((_, d) => {
+            const n = r.gs.filter((g) => g.days.has(d)).length;
+            return (
+              '<td style="background:rgba(96,91,196,' +
+              (r.gs.length ? (0.22 * n) / r.gs.length : 0) +
+              ')">' +
+              n +
+              '</td>'
+            );
+          }).join('') +
+          '</tr>'
+      )
+      .join('') +
+    '</tbody></table></div><p class="result-note">Paralelos base distintos por día. Un paralelo puede aparecer en varios días. Cupos no equivalen a personas.</p><div class="table-wrap"><table class="analysis-table"><thead><tr><th>Sigla</th><th>Asignatura</th><th>Disciplina</th><th>Paralelos</th><th>Cupos</th></tr></thead><tbody>' +
+    model.courses
+      .map(
+        (c) =>
+          '<tr><td>' +
+          escapeHtml(c.sig) +
+          '</td><td>' +
+          escapeHtml(c.name) +
+          '</td><td>' +
+          escapeHtml(c.area) +
+          '</td><td>' +
+          c.parallels.length +
+          '</td><td>' +
+          c.parallels.reduce((n, p) => n + p.cupo, 0) +
+          '</td></tr>'
+      )
+      .join('') +
+    '</tbody></table></div>';
+}
+function compute() {
+  if (!model) {
+    notify('Carga el JSON académico primero.', true);
+    return;
+  }
+  try {
+    const cfg = getConfig();
+    const team = tutors.filter(
+      (t) => t.campus === model.campus && t.period === model.period
+    );
+    plans = {
+      ideal: engine.optimize(model, cfg, team, true),
+      factible: engine.optimize(model, cfg, team, false),
+    };
+    if (locked.length) {
+      const key = byId('scenario').value;
+      plans[key] = engine.optimize(model, cfg, team, key === 'ideal', locked);
+    }
+    if (!team.length && !locked.length) {
+      byId('scenario').value = 'ideal';
+    } else if (!locked.length) {
+      byId('scenario').value = 'factible';
+    }
+    solution = plans[byId('scenario').value];
+    renderResult();
+    notify('');
+  } catch (e) {
+    notify(e.message, true);
+  }
+}
+byId('generate').onclick = compute;
+byId('scenario').onchange = () => {
+  locked = [];
+  solution = plans[byId('scenario').value] || null;
+  renderResult();
+};
+function titleFor(x) {
+  return x.type === 'opening'
+    ? 'Apertura'
+    : x.type === 'consult'
+      ? x.areas
+          .map((a) => AREA_ABBREVIATIONS[engine.AREAS.indexOf(a)])
+          .join(' / ')
+      : x.subject;
+}
+function renderResult() {
+  const items = solution?.items || [];
+  for (const t of TYPES) {
+    byId('metric-' + t).textContent = solution
+      ? items.filter((x) => x.type === t).length + ' / ' + (readNumber(t) || 0)
+      : '—';
+  }
+  byId('metric-coverage').textContent = solution
+    ? solution.coverage.opening.toFixed(1) + '%'
+    : '—';
+  byId('schedule').innerHTML = tableGrid(
+    (s) =>
+      '<div class="cell" data-slot="' +
+      s +
+      '">' +
+      items
+        .map((x, i) =>
+          x.slot === s
+            ? '<button class="block-chip chip-' +
+              (x.type === 'opening'
+                ? 'opening'
+                : AREA_CLASSES[engine.AREAS.indexOf(x.areas[0])]) +
+              '" data-edit="' +
+              i +
+              '" title="Editar bloque">' +
+              escapeHtml(titleFor(x)) +
+              (x.type === 'reinforce' ? ' · Ref.' : '') +
+              (x['tutor']
+                ? '<small>' +
+                  escapeHtml(tutors.find((t) => t.id === x['tutor'])?.name) +
+                  '</small>'
+                : '') +
+              (locked.some((l) => l.type === x.type && l.slot === x.slot)
+                ? ' 🔒'
+                : '') +
+              '</button>'
+            : ''
+        )
+        .join('') +
+      '</div>'
+  );
+  queryAll('[data-edit]').forEach(
+    (b) => (b.onclick = () => editItem(+b.dataset['edit']))
+  );
+  byId('download-results').disabled = !solution;
+  byId('calendar-caption').textContent = solution
+    ? solution.ideal
+      ? 'Ideal · sin tutores'
+      : 'Factible · con tutores'
+    : 'Sin recomendaciones';
+  if (!solution) {
+    byId('recommendations').className = 'empty-area';
+    byId('recommendations').textContent = 'Aún no hay propuestas calculadas.';
+    byId('result-note').textContent =
+      'Carga el JSON académico y define tus recursos para calcular la planificación.';
+    return;
+  }
+  const missing = Object.entries(solution.missing)
+    .filter(([, n]) => n)
+    .map(([t, n]) => RESOURCE_NAMES[t] + ': ' + n)
+    .join(', ');
+  const cfg = getConfig();
+  byId('result-note').textContent =
+    (missing
+      ? 'Pendientes: ' + missing + '. '
+      : 'Todos los bloques asignados. ') +
+    (solution.errors || []).join('; ') +
+    ' Cobertura académica por cupos-paralelo: ' +
+    TYPES.map(
+      (t) => RESOURCE_NAMES[t] + ' ' + solution.coverage[t].toFixed(1) + '%'
+    ).join(' · ') +
+    (cfg.target !== null
+      ? ' Objetivo de apertura ' +
+        cfg.target +
+        '%: ' +
+        (solution.coverage.opening >= cfg.target
+          ? 'alcanzado.'
+          : 'no alcanzado en esta propuesta.')
+      : '');
+  byId('recommendations').className = '';
+  byId('recommendations').innerHTML =
+    '<div class="table-wrap"><table class="recommend-table"><thead><tr><th>Horario</th><th>Recurso</th><th>Tutor</th><th>Paralelos del día</th><th>Cupos asociados</th><th>Disponibilidad estimada</th></tr></thead><tbody>' +
+    items
+      .slice()
+      .sort(
+        (a, b) => engine.slots.indexOf(a.slot) - engine.slots.indexOf(b.slot)
+      )
+      .map((x) => {
+        const d = engine.detail(model, x);
+        return (
+          '<tr><td>' +
+          escapeHtml(engine.slotLabel(x.slot)) +
+          '</td><td>' +
+          escapeHtml(RESOURCE_NAMES[x.type] + ' · ' + titleFor(x)) +
+          '</td><td>' +
+          escapeHtml(tutors.find((t) => t.id === x['tutor'])?.name || '—') +
+          '</td><td>' +
+          d.parallels +
+          '</td><td>' +
+          d.seats +
+          '</td><td>' +
+          (d.availability * 100).toFixed(1) +
+          '%</td></tr>'
+        );
+      })
+      .join('') +
+    '</tbody></table></div><p class="result-note">Disponibilidad: proporción de cupos del día sin clases del paralelo base, ajustada por cruces posibles de componentes. No incluye las inscripciones reales ni garantiza asistencia. La búsqueda es heurística, no certifica un óptimo global.</p>';
+}
+function editItem(i) {
+  const x = solution.items[i];
+  const cfg = getConfig();
+  const dialog = document.createElement('dialog');
+  dialog.innerHTML =
+    '<form method="dialog" class="edit-form"><h2>Editar ' +
+    escapeHtml(titleFor(x)) +
+    '</h2><label>Bloque</label><select id="edit-slot">' +
+    options(
+      cfg.allowed[x.type].map((s) => [s, engine.slotLabel(s)]),
+      [x.slot]
+    ) +
+    '</select>' +
+    (x.type !== 'opening' && !solution.ideal
+      ? '<label>Tutor</label><select id="edit-tutor">' +
+        options(
+          tutors
+            .filter(
+              (t) => t.campus === model.campus && t.period === model.period
+            )
+            .map((t) => [t.id, t.name]),
+          [x['tutor']]
+        ) +
+        '</select>'
+      : '') +
+    '<label class="checkline"><input type="checkbox" id="edit-lock" ' +
+    (locked.some((l) => l.type === x.type && l.slot === x.slot)
+      ? 'checked'
+      : '') +
+    '> Fijar para el próximo cálculo</label><p id="edit-error" class="micro"></p><div class="dialog-foot"><button class="button outline" value="cancel">Cancelar</button><button class="button primary" id="edit-save" type="button">Guardar cambio</button></div></form>';
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+  byId('edit-save').onclick = () => {
+    const y = {
+      ...x,
+      slot: byId('edit-slot').value,
+      tutor: byId('edit-tutor')?.value || x['tutor'],
+    };
+    const newItems = solution.items.map((a, j) => (j === i ? y : a));
+    const errs = engine.validate(model, cfg, newItems, tutors, solution.ideal);
+    if (errs.length) {
+      byId('edit-error').textContent = errs.join(' · ');
+      return;
+    }
+    locked = locked.filter((l) => !(l.type === x.type && l.slot === x.slot));
+    if (byId('edit-lock').checked) {
+      locked.push(y);
+      if (cfg.inside && y.type !== 'opening') {
+        const o = newItems.find(
+          (z) => z.type === 'opening' && z.slot === y.slot
+        );
+        if (
+          o &&
+          !locked.some((l) => l.type === 'opening' && l.slot === o.slot)
+        ) {
+          locked.push(o);
+        }
+      }
+    }
+    solution.items = newItems;
+    solution.coverage = Object.fromEntries(
+      TYPES.map((t) => [t, engine.coverage(model, newItems, t).pct])
+    );
+    renderResult();
+    dialog.close();
+  };
+}
+byId('compare').onclick = () => {
+  if (!model) {
+    notify('Carga los datos primero.', true);
+    return;
+  }
+  try {
+    const cfg = getConfig();
+    const team = tutors.filter(
+      (t) => t.campus === model.campus && t.period === model.period
+    );
+    const criteria = [
+      ['Ponderación actual', cfg.weights],
+      ['Actividad', [100, 0, 0]],
+      ['Disponibilidad', [0, 100, 0]],
+      ['Cobertura adicional', [0, 0, 100]],
+    ];
+    const comparisons = [];
+    for (const [label, w] of criteria) {
+      for (const ideal of [true, false]) {
+        comparisons.push({
+          label,
+          result: engine.optimize(model, { ...cfg, weights: w }, team, ideal),
+          w,
+        });
+      }
+    }
+    const dlg = document.createElement('dialog');
+    dlg.innerHTML =
+      '<div class="edit-form"><h2>Comparativa de propuestas</h2><p class="micro">Las tres coberturas usan como denominador los cupos de todos los paralelos base del foco CIAC.</p><div class="table-wrap"><table class="recommend-table"><thead><tr><th>Criterio</th><th>Modalidad</th><th>Apertura</th><th>Consulta</th><th>Refuerzo</th><th>Pendientes</th><th></th></tr></thead><tbody>' +
+      comparisons
+        .map(
+          ({ label, result: r }, i) =>
+            '<tr><td>' +
+            label +
+            '</td><td>' +
+            (r.ideal ? 'Ideal' : 'Factible') +
+            '</td>' +
+            TYPES.map((t) => '<td>' + r.coverage[t].toFixed(1) + '%</td>').join(
+              ''
+            ) +
+            '<td>' +
+            Object.values(r['missing']).reduce((a, b) => a + b, 0) +
+            '</td><td><button class="button small outline" data-choice="' +
+            i +
+            '">Elegir</button></td></tr>'
+        )
+        .join('') +
+      '</tbody></table></div><button class="button outline" id="close-compare">Cerrar</button></div>';
+    document.body.append(dlg);
+    dlg.onclose = () => dlg.remove();
+    dlg.showModal();
+    byId('close-compare').onclick = () => dlg.close();
+    queryAll('[data-choice]', dlg).forEach(
+      (b) =>
+        (b.onclick = () => {
+          const c = comparisons[+b.dataset['choice']];
+          ['activity', 'availability', 'reach'].forEach((k, i) => {
+            byId('weight-' + k).value = c.w[i];
+            byId('weight-' + k + '-value').textContent = c.w[i];
+          });
+          locked = [];
+          plans = {};
+          byId('scenario').value = c.result.ideal ? 'ideal' : 'factible';
+          plans[byId('scenario').value] = c.result;
+          solution = c.result;
+          renderResult();
+          persist();
+          dlg.close();
+        })
+    );
+  } catch (e) {
+    notify(e.message, true);
+  }
+};
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+byId('download-results').onclick = () => {
+  if (!solution) {
+    return;
+  }
+  download(
+    'planificacion-ciac.json',
+    JSON.stringify(
+      {
+        campus: model.campus,
+        period: model.period,
+        sourceDate: model.date,
+        config: getConfig(),
+        solution,
+        items: solution.items.map((x) => ({
+          ...x,
+          tutorName: tutors.find((t) => t.id === x['tutor'])?.name || null,
+        })),
+      },
+      null,
+      2
+    ),
+    'application/json'
+  );
+};
+byId('print').onclick = () => window.print();
+function renderTutors() {
+  byId('tutor-total').textContent = tutors.length;
+  byId('tutor-list').innerHTML = tutors.length
+    ? tutors
+        .map(
+          (t, i) =>
+            '<article class="tutor-card"><h2>' +
+            escapeHtml(t.name) +
+            '</h2><p>' +
+            escapeHtml(t.career) +
+            ' · ' +
+            escapeHtml(t.campus) +
+            '</p><div class="tags">' +
+            t.areas
+              .map(
+                (a) => '<span class="tag active">' + escapeHtml(a) + '</span>'
+              )
+              .join('') +
+            t.subjects
+              .map((a) => '<span class="tag">' + escapeHtml(a) + '</span>')
+              .join('') +
+            '</div><div class="stats"><span><b>' +
+            t.max +
+            '</b>Máximo semanal</span><span><b>' +
+            t.slots.length +
+            '</b>Disponibles</span></div><div class="tutor-actions"><button class="button outline small" data-tutor-edit="' +
+            i +
+            '">Editar</button><button class="button outline small" data-tutor-remove="' +
+            i +
+            '">Eliminar</button></div></article>'
+        )
+        .join('')
+    : '<p class="empty-area">Aún no has registrado tutores.</p>';
+  queryAll('[data-tutor-edit]').forEach(
+    (b) => (b.onclick = () => openTutor(+b.dataset['tutorEdit']))
+  );
+  queryAll('[data-tutor-remove]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        if (confirm('¿Eliminar este tutor?')) {
+          tutors.splice(+b.dataset['tutorRemove'], 1);
+          invalidate();
+          renderTutors();
+        }
+      })
+  );
+}
+function blocked() {
+  const sels = selected('tutor-classes');
+  return new Set(
+    model
+      ? model.all.flatMap((c) =>
+          c.parallels
+            .filter((p) => sels.includes(p.id))
+            .flatMap((p) => [...p.busy])
+        )
+      : []
+  );
+}
+function renderAvailability() {
+  const busy = blocked();
+  draftSlots = draftSlots.filter((s) => !busy.has(s));
+  byId('tutor-availability').innerHTML = tableGrid(
+    (s) =>
+      '<button type="button" class="cell ' +
+      (draftSlots.includes(s) ? 'is-available' : '') +
+      '" data-av="' +
+      s +
+      '" ' +
+      (busy.has(s) ? 'disabled title="Clase del tutor"' : '') +
+      ' aria-label="' +
+      escapeHtml(engine.slotLabel(s)) +
+      '">' +
+      (busy.has(s) ? 'Clase' : '') +
+      '</button>',
+    true
+  );
+  queryAll('[data-av]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const s = b.dataset['av'];
+        draftSlots = draftSlots.includes(s)
+          ? draftSlots.filter((x) => x !== s)
+          : [...draftSlots, s];
+        renderAvailability();
+      })
+  );
+}
+function openTutor(i = null) {
+  if (!model) {
+    notify('Carga el JSON antes de registrar tutores.', true);
+    queryAll('.tab')[0].click();
+    return;
+  }
+  editing = i;
+  const t = i === null ? null : tutors[i];
+  if (t && (t.campus !== model.campus || t.period !== model.period)) {
+    alert('Selecciona primero el campus y período del tutor en Planificación.');
+    return;
+  }
+  byId('tutor-dialog-title').textContent = t
+    ? 'Editar tutor'
+    : 'Registrar tutor';
+  byId('tutor-name').value = t?.name || '';
+  byId('tutor-career').value = t?.career || '';
+  byId('tutor-consult').checked = t ? t.roles.includes('consult') : true;
+  byId('tutor-reinforce').checked = !!t?.roles.includes('reinforce');
+  byId('tutor-areas').innerHTML = engine.AREAS.map(
+    (a) =>
+      '<label class="checkline"><input type="checkbox" value="' +
+      escapeHtml(a) +
+      '" ' +
+      (t?.areas.includes(a) ? 'checked' : '') +
+      '>' +
+      escapeHtml(a) +
+      '</label>'
+  ).join('');
+  byId('tutor-subjects').innerHTML = options(
+    model.courses.map((c) => [c.sig, c.sig + ' · ' + c.name]),
+    t?.subjects || []
+  );
+  byId('tutor-classes').innerHTML = options(
+    model.all.flatMap((c) =>
+      c.parallels.map((p) => [
+        p.id,
+        c.sig + ' · ' + p.parallel + ' · ' + c.name,
+      ])
+    ),
+    t?.classes || []
+  );
+  for (const [id, v] of Object.entries({
+    'tutor-max': t?.max,
+    'tutor-max-day': t?.daily,
+    'tutor-max-consult': t?.limits?.consult,
+    'tutor-max-reinforce': t?.limits?.reinforce,
+    'tutor-consecutive': t?.consecutive,
+  })) {
+    byId(id).value = v ?? '';
+  }
+  draftSlots = t?.slots.slice() || [];
+  renderAvailability();
+  byId('tutor-dialog').showModal();
+}
+byId('tutor-classes').onchange = renderAvailability;
+byId('add-tutor').onclick = () => openTutor();
+byId('close-tutor').onclick = byId('cancel-tutor').onclick = () =>
+  byId('tutor-dialog').close();
+byId('tutor-form').onsubmit = (e) => {
+  e.preventDefault();
+  const roles = [
+    ...(byId('tutor-consult').checked ? ['consult'] : []),
+    ...(byId('tutor-reinforce').checked ? ['reinforce'] : []),
+  ];
+  const areas = queryAll('#tutor-areas input:checked').map((x) => x.value);
+  const subjects = selected('tutor-subjects');
+  if (
+    !roles.length ||
+    (roles.includes('consult') && !areas.length) ||
+    (roles.includes('reinforce') && !subjects.length)
+  ) {
+    alert('Completa funciones y competencias.');
+    return;
+  }
+  const t = {
+    id: editing === null ? createId() : tutors[editing].id,
+    name: byId('tutor-name').value.trim(),
+    career: byId('tutor-career').value.trim(),
+    campus: model.campus,
+    period: model.period,
+    roles,
+    areas,
+    subjects,
+    classes: selected('tutor-classes'),
+    slots: draftSlots.slice(),
+    max: readNumber('tutor-max'),
+    daily: readNumber('tutor-max-day'),
+    consecutive: readNumber('tutor-consecutive'),
+    limits: {
+      consult: readNumber('tutor-max-consult'),
+      reinforce: readNumber('tutor-max-reinforce'),
+    },
+  };
+  if (
+    !t.name ||
+    !t.career ||
+    !draftSlots.length ||
+    [t.max, t.daily, t.consecutive, ...Object.values(t.limits)].some(
+      (n) => n !== null && (!Number.isInteger(n) || n < 0)
+    )
+  ) {
+    alert('Completa nombre, carrera, disponibilidad y límites enteros.');
+    return;
+  }
+  if (editing === null) {
+    tutors.push(t);
+  } else {
+    tutors[editing] = t;
+  }
+  byId('tutor-dialog').close();
+  renderTutors();
+  invalidate();
+};
+queryAll('.tab').forEach(
+  (b) =>
+    (b.onclick = () => {
+      queryAll('.tab').forEach((x) => x.classList.toggle('active', x === b));
+      queryAll('.view').forEach((x) =>
+        x.classList.toggle('active', x.id === 'view-' + b.dataset['view'])
+      );
+    })
+);
+for (const id of ['start-block', 'end-block']) {
+  byId(id).innerHTML = options(
+    engine.BLOCKS.map((b) => [b, engine.blockLabel(b)]),
+    [id === 'start-block' ? '3' : '11']
+  );
+}
+for (const id of [
+  'opening',
+  'consult',
+  'reinforce',
+  'target',
+  'start-block',
+  'end-block',
+  'require-opening',
+  'reinforce-subjects',
+]) {
+  byId(id).onchange = invalidate;
+}
+for (const k of ['activity', 'availability', 'reach']) {
+  byId('weight-' + k + '-value').textContent = byId('weight-' + k).value;
+  byId('weight-' + k).oninput = () => {
+    byId('weight-' + k + '-value').textContent = byId('weight-' + k).value;
+  };
+  byId('weight-' + k).onchange = invalidate;
+}
+byId('add-profile').onclick = () => {
+  profiles.push({ id: createId(), areas: [], qty: 1 });
+  renderProfiles();
+  invalidate();
+};
+renderDays();
+renderLimits();
+renderProfiles();
+renderTutors();
+renderResult();
