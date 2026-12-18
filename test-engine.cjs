@@ -1,165 +1,147 @@
+const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const E = require('./engine.js');
-const file = process.argv[2];
-if (!file) {
-  throw Error('Ruta local al JSON académico requerida.');
-}
-const data = JSON.parse(fs.readFileSync(file));
-for (const campus of Object.keys(data.horario_asignaturas)) {
-  const m = E.parse(data, campus, '2027-1');
-  assert(m.groups.length > 0);
-  assert(m.courses.some((c) => c.sig === 'MAT070'));
-  assert(!m.courses.some((c) => c.sig === 'MAT070T'));
-  const openingSlots = [
-    '0:3',
-    '0:5',
-    '0:7',
-    '0:0',
-    '1:3',
-    '1:5',
-    '1:7',
-    '2:3',
-    '2:5',
-    '2:7',
-  ];
-  const cfg = {
-    openingSlots,
-    counts: { opening: 10, consult: 4, reinforce: 3 },
-    allowed: Object.fromEntries(
-      ['opening', 'consult', 'reinforce'].map((t) => [t, E.slots])
-    ),
-    inside: true,
-    profiles: [],
-    subjects: [],
-    weights: [35, 40, 25],
-  };
-  cfg.allowed.opening = openingSlots;
-  const a = E.optimize(m, cfg, [], true);
-  assert.deepEqual(E.validate(m, cfg, a.items, [], true), []);
-  assert.equal(a.items.length, 17);
-  const tutor = {
-    id: 'local',
-    name: '',
-    roles: ['consult', 'reinforce'],
-    areas: E.AREAS,
-    subjects: m.courses.map((c) => c.sig),
-    slots: E.slots,
-    max: 3,
-    daily: 1,
-    consecutive: 1,
-    limits: { consult: 2, reinforce: 1 },
-  };
-  const b = E.optimize(m, cfg, [tutor], false);
-  assert.deepEqual(E.validate(m, cfg, b.items, [tutor], false), []);
-  assert.equal(b.items.filter((x) => x.tutor === 'local').length, 3);
-  assert.equal(b.missing.consult + b.missing.reinforce, 4);
-  const c = E.optimize(m, cfg, [], false);
-  assert.equal(c.items.filter((x) => x.type !== 'opening').length, 0);
-  const locked = a.items.filter((x) => x.type === 'consult').slice(0, 1);
-  const d = E.optimize(m, cfg, [], true, locked);
-  assert(
-    d.items.some((x) => x.type === locked[0].type && x.slot === locked[0].slot)
-  );
-  for (const r of [a, b, c, d]) {
-    assert.deepEqual(
-      r.items.filter((x) => x.type === 'opening').map((x) => x.slot),
-      openingSlots
-    );
-    assert(r.items.every((x) => openingSlots.includes(x.slot)));
-    assert.equal(r.coverage.opening, a.coverage.opening);
-    for (const x of Object.values(r.coverage)) {
-      assert(x >= 0 && x <= 100.00000001);
+const raw = JSON.parse(fs.readFileSync(
+  process.argv[2] || 'data/horarios-2027-1.json', 'utf8'));
+const modules = Promise.all([
+  import('./data-model.js'), import('./constraints.js'),
+  import('./engine.js'), import('./state.js'),
+]);
+const hours = Object.fromEntries(Array.from({length:5},(_,day)=>
+  [day,{start:3,end:day<3?11:9}]));
+const tutor = (id, model, slots, max) => ({
+  id,name:'',career:'',campus:model.campus,period:model.period,
+  roles:['consult','reinforce'],areas:['Matemática','Física','Química','Programación'],
+  subjects:model.courses.map(c=>c.sigla),slots,max,daily:2,consecutive:2,
+  limits:{consult:2,reinforce:1},
+});
+for (const campus of Object.keys(raw.horario_asignaturas)) {
+  test(campus+' · criterios, horarios y restricciones', async () => {
+    const [D,C,E]=await modules;
+    const model=D.parseAcademic(raw,campus,'2027-1');
+    assert.ok(model.groups.length>0);
+    assert.equal(model.groups.length,campus.includes('Vitacura')?46:126);
+    assert.ok(model.courses.every(c=>!c.parent));
+    const config=C.emptyConfig();
+    config.opening=hours;
+    config.counts={consult:10,reinforce:4};
+    config.blockers=[{type:'both',day:4,block:'*'},{type:'consult',day:0,block:'3'}];
+    const results=E.solveAlternatives(model,config,[],'academic');
+    for(const result of Object.values(results)){
+      assert.equal(result.items.length,14);
+      assert.deepEqual(result.errors,[]);
+      assert.deepEqual(C.validatePlan(model,config,result.items,[],'academic'),[]);
+      assert.ok(result.items.every(x=>x.tutor===null));
+      for(const type of D.TYPES){
+        const m=result.metrics[type];
+        assert.ok(m.weeklyIndex>=0&&m.weeklyIndex<=100+1e-9);
+        assert.ok(m.dailyIndex>=0&&m.dailyIndex<=100+1e-9);
+        assert.ok(m.reached<=m.totalGroups);
+        assert.ok(m.reachedDays<=m.totalDays);
+      }
     }
-  }
-  assert(
-    E.validate(
-      m,
-      cfg,
-      a.items.filter((x) => x.slot !== openingSlots[0]),
-      [],
-      true
-    ).length > 0
-  );
-  // A partial reservation leaves remaining blocks to automatic recommendation.
-  const reservationCfg = {
-    ...cfg,
-    profiles: [{ id: 'reserved', areas: ['Matemática'], qty: 1 }],
-  };
-  const reserved = E.optimize(m, reservationCfg, [], true);
-  assert.equal(
-    reserved.items.filter(
-      (x) => x.type === 'consult' && x.profile === 'reserved'
-    ).length,
-    1
-  );
-  assert.equal(
-    reserved.items.filter((x) => x.type === 'consult' && x.profile === null)
-      .length,
-    3
-  );
-  assert.deepEqual(E.validate(m, reservationCfg, reserved.items, [], true), []);
-  const rejected = reserved.items.find(
-    (x) => x.type === 'consult' && x.profile === null
-  );
-  const alternative = E.optimize(
-    m,
-    { ...reservationCfg, excluded: [E.candidateKey(rejected)] },
-    [],
-    true
-  );
-  assert(
-    !alternative.items.some(
-      (x) => E.candidateKey(x) === E.candidateKey(rejected)
-    )
-  );
-  const oneDay = {
-    ...cfg,
-    counts: { opening: 10, consult: 1, reinforce: 0 },
-    weights: [10, 20, 70],
-  };
-  const one = E.optimize(m, oneDay, [], true);
-  assert.equal(one.items.filter((x) => x.type === 'consult').length, 1);
-  // With a single block the engine must not try to open or supply all weekdays.
-  assert.equal(
-    new Set(
-      one.items
-        .filter((x) => x.type === 'consult')
-        .map((x) => x.slot.split(':')[0])
-    ).size,
-    1
-  );
-  for (const x of Object.values(reserved.dailyCoverage))
-    assert(x >= 0 && x <= 100.00000001);
-  if (campus === 'Santiago Vitacura') {
-    const week = E.slots.filter((s) => {
-      const [day, b] = s.split(':').map(Number);
-      return E.BLOCKS.slice(1, day < 3 ? 7 : 6).includes(b);
-    });
-    const fullCfg = {
-      ...cfg,
-      openingSlots: week,
-      counts: { opening: week.length, consult: 10, reinforce: 0 },
-      allowed: { opening: week, consult: week, reinforce: week },
-      weights: [10, 20, 70],
-    };
-    const plan = E.optimize(m, fullCfg, [], true);
-    const previous = [];
-    assert.equal(plan.items.filter((x) => x.type === 'consult').length, 10);
-    for (const item of plan.items.filter((x) => x.type === 'consult')) {
-      assert(E.assessment(m, item, previous).dailyGain > 0);
-      previous.push(item);
+    // No quota for weekdays, including a completely blocked Friday.
+    assert.ok(results.balanced.items.every(x=>D.slotParts(x.slot)[0]!==4));
+    assert.ok(results.balanced.items.every(x=>x.slot!=='0:3'||x.type!=='consult'));
+    assert.notDeepEqual(results.weekly.items,results.daily.items);
+    // The full-plan counterfactual is independent of original insertion order.
+    const item=results.balanced.items[0];
+    const x=E.explain(model,config,results.balanced.items,item,[],'academic','balanced');
+    const y=E.explain(model,config,results.balanced.items.slice().reverse(),item,[],'academic','balanced');
+    assert.ok(Math.abs(x.gain-y.gain)<1e-8);
+    const without=results.balanced.items.filter(i=>C.itemKey(i)!==C.itemKey(item));
+    const difference=results.balanced.score-E.summarize(model,config,without,'balanced').score;
+    assert.ok(Math.abs(x.gain-difference)<1e-7);
+    const locked={...item,pinned:true};
+    const discarded=results.balanced.items.find(i=>C.itemKey(i)!==C.itemKey(item));
+    const regenerated=E.solve(model,config,[],'academic','balanced',[locked],[C.itemKey(discarded)]);
+    assert.ok(regenerated.items.some(i=>C.itemKey(i)===C.itemKey(locked)&&i.pinned));
+    assert.ok(!regenerated.items.some(i=>C.itemKey(i)===C.itemKey(discarded)));
+    assert.deepEqual(regenerated.errors,[]);
+  });
+  test(campus+' · tutores, reservas y carga', async()=>{
+    const [D,C,E]=await modules;
+    const model=D.parseAcademic(raw,campus,'2027-1');
+    const config=C.emptyConfig(); config.opening=hours;
+    config.counts={consult:4,reinforce:3};
+    config.profiles=[{id:'r1',areas:['Matemática'],qty:1}];
+    config.subjects=['MAT070'];config.reinforceProfiles=[{id:'r2',subject:'MAT070',qty:1}];
+    config.pairs=[];
+    const academic=E.solve(model,config,[],'academic');
+    assert.equal(academic.items.length,7);
+    assert.equal(academic.items.filter(i=>i.profile==='r1').length,1);
+    assert.equal(academic.items.filter(i=>i.profile==='r2').length,1);
+    assert.ok(academic.items.filter(i=>i.type==='consult').every(i=>i.areas.length===1));
+    const noTeam=E.solve(model,config,[],'staffed');
+    assert.equal(noTeam.items.length,0);
+    assert.equal(noTeam.metrics.consult.pending,4);
+    const team=[tutor('a',model,D.SLOTS,3),tutor('b',model,D.SLOTS,3)];
+    const staffed=E.solve(model,config,team,'staffed');
+    assert.deepEqual(staffed.errors,[]);
+    assert.equal(staffed.items.length,6);
+    assert.equal(staffed.metrics.reinforce.pending,1);
+    for(const t of team){
+      const assigned=staffed.items.filter(i=>i.tutor===t.id);
+      assert.ok(assigned.length<=t.max);
+      assert.equal(new Set(assigned.map(i=>i.slot)).size,assigned.length);
     }
-  }
-  console.log(
-    campus,
-    m.courses.length,
-    'asignaturas de foco,',
-    m.groups.length,
-    'paralelos con horario y capacidad:',
-    a.items.length,
-    'bloques ideales;',
-    b.items.length,
-    'bloques factibles con límite de tutor.'
-  );
+    const sameSlot=academic.items.find(i=>i.type==='consult');
+    const collision=[{...sameSlot,tutor:'a'},
+      {type:'reinforce',slot:sameSlot.slot,subject:'MAT070',
+       areas:['Matemática'],profile:'r2',tutor:'a'}];
+    assert.ok(C.validatePlan(model,config,collision,team,'staffed').length);
+  });
+  test(campus+' · fórmula y evidencia',async()=>{
+    const [D,C,E]=await modules;
+    const model=D.parseAcademic(raw,campus,'2027-1');
+    for(const [i,g] of model.groups.entries()){
+      for(const slot of g.busy){
+        const item={type:'consult',areas:[g.area],slot};
+        assert.equal(E.accessValue(model,item,i),0);
+      }
+    }
+    let found=false;
+    for(const slot of D.SLOTS) {
+      for(let i=0;i<model.groups.length;i++){
+        const g=model.groups[i],a=E.accessValue(model,{type:'consult',areas:[g.area],slot},i);
+        if(a>0){
+          const other=D.activeAreas(model).find(x=>x!==g.area);
+          const combined=E.accessValue(model,{type:'consult',areas:[g.area,other],slot},i);
+          assert.ok(Math.abs(combined-a/Math.sqrt(2))<1e-9);
+          found=true;break;
+        }
+      }
+      if(found)break;
+    }
+    assert.ok(found);
+    if(campus.includes('San Joaquín')){
+      assert.ok(model.excluded.some(x=>x.sigla==='MAT051'));
+      assert.ok(model.excluded.some(x=>x.sigla==='FIS103'));
+    }
+  });
 }
+test('persistencia por campus y período, migración sin duplicar reservas',async()=>{
+  const [D,C,E,S]=await modules;
+  const map=new Map();
+  const storage={getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,v)};
+  storage.setItem('ciac-settings-v1',JSON.stringify({
+    fields:{campus:'Santiago Vitacura',consult:'10',reinforce:'2'},
+    openingHours:{'Santiago Vitacura':hours},
+    profiles:[{id:'r',areas:['Matemática'],qty:1}],
+  }));
+  const state=S.readState(storage);
+  const vit=S.workspaceFor(state,'Santiago Vitacura','2027-1');
+  const sj=S.workspaceFor(state,'Santiago San Joaquín','2027-1');
+  assert.equal(vit.config.counts.consult,10);
+  assert.equal(sj.config.counts.consult,0);
+  assert.equal(sj.config.profiles.length,0);
+  assert.equal(vit.config.profiles.length,1);
+  vit.confirmed={items:[],mode:'academic'};
+  S.invalidateWorkspace(vit);
+  assert.ok(vit.confirmed);
+  assert.equal(vit.dirty,true);
+  S.writeState(storage,state);
+  const restored=S.readState(storage);
+  assert.deepEqual(S.workspaceFor(restored,'Santiago Vitacura','2027-1'),vit);
+  assert.equal(S.workspaceFor(restored,'Santiago Vitacura','2027-2').config.counts.consult,0);
+});
