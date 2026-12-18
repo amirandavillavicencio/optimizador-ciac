@@ -1,6 +1,6 @@
 /** Two-objective maximum weighted coverage; no attendance probabilities. */
 import {slotParts,TYPES,evidence} from './data-model.js';
-import {itemKey,bucketId,configErrors,validatePlan,tutorCanTake} from './constraints.js';
+import {itemKey,bucketId,configErrors,validatePlan,tutorCanTake,tutorEligible} from './constraints.js';
 import {prepare,evaluate,accessValue,EPS,MODEL_VERSION,objectiveSpec} from './coverage.js';
 export {accessValue,prepare};
 export const CRITERIA=Object.freeze({
@@ -48,6 +48,49 @@ function chooseTutor(ctx,s,c,mode,preferred=null){
     a.id.localeCompare(b.id));
   return eligible[0].id;
 }
+/** Bounded simultaneous assignment, with MRV and original validator rules.
+ * Reassign movable activities without altering any fixed activity or tutor.
+ * Infeasibility is proven only when the tree is exhausted. */
+export function assignTeam(items,tutors,maxNodes=2500){
+  const fixed=items.filter(i=>i.pinned).map(i=>({...i})),todo=items.filter(i=>!i.pinned);
+  const assigned=[];let visits=0,capped=false;
+  for(const item of fixed){if(!tutorCanTake(tutors.find(t=>t.id===item.tutor),item,assigned))return {items:null,visits,capped:false};assigned.push(item);}
+  function search(rest){
+    if(!rest.length)return assigned.slice();
+    if(++visits>maxNodes){capped=true;return null;}
+    let best=-1,choices=null;
+    for(let i=0;i<rest.length;i++){
+      const options=tutors.filter(t=>tutorCanTake(t,rest[i],assigned));
+      if(!options.length)return null;
+      if(!choices||options.length<choices.length){best=i;choices=options;}
+    }
+    const item=rest[best],remaining=rest.filter((_,i)=>i!==best);
+    choices.sort((a,b)=>Number(b.id===item.tutor)-Number(a.id===item.tutor)||a.id.localeCompare(b.id));
+    for(const t of choices){
+      assigned.push({...item,tutor:t.id});
+      const result=search(remaining);if(result)return result;
+      assigned.pop();if(capped)return null;
+    }
+    return null;
+  }
+  const result=search(todo);return {items:result,visits,capped};
+}
+function bestReassigned(ctx,state,mode,spec,budget,bucketIds=null,skip=null){
+  if(mode!=='staffed'||budget.repairs>=96||budget.nodes>=20000)return null;
+  const proposals=[];
+  for(const c of ctx.candidates){
+    if(c.key===skip||!c.tutors.length||!eligible(ctx,state,c)||bucketIds&&!bucketIds.includes(bucketId(c.item)))continue;
+    const gain=marginal(ctx,state,c,budget);proposals.push({count:state.count+1,weekly:state.weekly+gain.weekly,daily:state.daily+gain.daily,item:c.item});
+  }
+  proposals.sort((a,b)=>-compare(a,b,spec)||itemKey(a.item).localeCompare(itemKey(b.item)));
+  for(const p of proposals.slice(0,24)){
+    if(++budget.repairs>96||budget.nodes>=20000)return null;
+    const r=assignTeam([...state.items,p.item],ctx.tutors,Math.min(2500,20000-budget.nodes));
+    budget.nodes+=r.visits;
+    if(r.items)return build(ctx,r.items);
+  }
+  return null;
+}
 function bestAdd(ctx,s,mode,spec,budget,bucketIds=null,skip=null,preferred=null){
   let best=null;
   for(const bucket of ctx.buckets){
@@ -66,7 +109,7 @@ function bestAdd(ctx,s,mode,spec,budget,bucketIds=null,skip=null,preferred=null)
   return best;
 }
 function construct(ctx,mode,spec,locked,order,budget){
-  const s=build(ctx,locked);
+  let s=build(ctx,locked);
   for(;;){
     let v=null;
     if(order==='interleaved')v=bestAdd(ctx,s,mode,spec,budget);
@@ -76,7 +119,7 @@ function construct(ctx,mode,spec,locked,order,budget){
         bestAdd(ctx,s,mode,spec,budget,[type]);
       if(v)break;
     }
-    if(!v)return s;place(ctx,s,v.item);
+    if(!v){const repair=bestReassigned(ctx,s,mode,spec,budget);if(!repair)return s;s=repair;continue;}place(ctx,s,v.item);
   }
 }
 function improve(ctx,state,mode,spec,budget){
@@ -119,12 +162,21 @@ function improve(ctx,state,mode,spec,budget){
         }
       }
     }
+    // Joint reassignment plus replacement or insertion; bounded and optional.
+    if(mode==='staffed'&&best===state){
+      const add=bestReassigned(ctx,state,mode,spec,budget);if(add&&compare(add,best,spec)>EPS)best=add;
+      if(best===state)for(let i=0;i<state.items.length&&budget.repairs<96&&budget.nodes<20000;i++){
+        const old=state.items[i];if(old.pinned)continue;const rem=build(ctx,state.items.filter((_,j)=>j!==i));
+        const r=bestReassigned(ctx,rem,mode,spec,budget,[bucketId(old)],itemKey(old));
+        if(r&&compare(r,best,spec)>EPS)best=r;
+      }
+    }
     if(best===state)break;state=best;
   }
   return state;
 }
 function local(ctx,mode,spec,locked,seeds=[]){
-  const budget={visits:0};
+  const budget={visits:0,repairs:0,nodes:0};
   let best=null;
   for(const order of ['interleaved',['consult','reinforce'],['reinforce','consult']]){
     const s=construct(ctx,mode,spec,locked,order,budget);

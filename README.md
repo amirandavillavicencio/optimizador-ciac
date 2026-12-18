@@ -49,7 +49,7 @@ No se conoce la vinculación exacta entre un paralelo base y sus complementarios
 
 ## Modelo académico y motor híbrido
 
-La formulación, integridad curricular, restricciones, certificación, dependencia y pruebas se documentan en [MODELO-CIAC.md](MODELO-CIAC.md).
+La formulación, integridad curricular, restricciones y certificación se documentan en [MODELO-CIAC.md](MODELO-CIAC.md). La revisión de sensibilidad y decisión prepublicación se documentan en [VALIDACION-CIAC.md](VALIDACION-CIAC.md).
 
 - No se estima asistencia. Una oportunidad estructural exige compatibilidad con las clases observadas y evidencia de presencia potencial, sin ponderar por distancia temporal.
 - Se distinguen contextos verificables, parciales e indeterminados. La deduplicación y normalización por contexto evitan multiplicar el cupo por el número de combinaciones.
@@ -72,7 +72,7 @@ No se publica información personal de tutores. El JSON exportado contiene ident
 
 ## Pruebas
 
-Ejecutar `npm test`. Pruebas de regresión de ambos campus, cobertura, restricciones, fijaciones, descartes, tutores, reservas, persistencia y comparación MILP frente a enumeración exacta de un bloque. Véanse las mediciones en Chromium y los límites de certificación en MODELO-CIAC.md.
+Ejecutar `npm test`. Pruebas de regresión de ambos campus, cobertura, restricciones, fijaciones, descartes, tutores, reservas, persistencia y comparación MILP frente a enumeración exacta de un bloque. Véanse las mediciones en Chromium y los límites de certificación en VALIDACION-CIAC.md.
 
 ## Publicación
 

@@ -1,4 +1,4 @@
-import {buildTrajectories, slotEvidence} from './trajectories.js';
+import {buildTrajectories, slotEvidence, TRAJECTORY_LIMITS, signatureWeights} from './trajectories.js';
 /** Academic records and the CIAC time grid; no individual enrollment data. */
 export const AREAS = ['Matemática', 'Física', 'Química', 'Programación'];
 export const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -62,7 +62,7 @@ function parseParallel(sigla, id, row) {
 }
 
 /** Identify direct conflicts separately from unlinked supplementary sections. */
-export function parseAcademic(data, campus, period) {
+export function parseAcademic(data, campus, period, options={}) {
   const raw = data?.['horario_asignaturas']?.[campus]?.Diurna?.[period];
   if (!raw || typeof raw !== 'object') {
     throw new Error('No hay horarios diurnos para el campus y período.');
@@ -88,8 +88,9 @@ export function parseAcademic(data, campus, period) {
   const groups = courses.flatMap((course) => course.parallels
     .filter((parallel) => parallel.hours.length && parallel.cupo > 0)
     .map((parallel) => ({...parallel, area: course.area})));
-  const trajectories = buildTrajectories(data, campus, all, groups);
-  const opportunityModel = {trajectories, groups};
+  const trajectories = buildTrajectories(data, campus, all, groups,{...TRAJECTORY_LIMITS,...options.limits},options.presence||'supported');
+  const scenario={presence:options.presence||'supported',share:options.share??1/Math.sqrt(2),weighting:options.weighting||'context'};
+  const opportunityModel = {trajectories, groups,scenario,signatureWeights:trajectories.records.map(r=>signatureWeights(r,scenario.weighting))};
   const opportunities = {}, access = {};
   for (const slot of SLOTS) {
     access[slot] = groups.map((group,i)=>slotEvidence(opportunityModel,i,slot));
@@ -104,6 +105,7 @@ export function parseAcademic(data, campus, period) {
   return {
     campus, period, date: data.metadata?.generatedAt?.iso || null,
     all, courses, groups, opportunities, access, careers, trajectories,
+    scenario,
     excluded: courses.flatMap((c) => c.parallels.filter((p) =>
       !p.hours.length || !p.cupo).map((p) => ({
       sigla: c.sigla, parallel: p.parallel,

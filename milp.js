@@ -103,7 +103,47 @@ function lpModel(ctx,mode,locked,limits=MILP_LIMITS){
   }
   return {lp,count,weekly,daily,selected,warm,complexity};
 }
+/** Academic service types have disjoint capacities, no shared tutor constraints.
+ * Solve their coverage models separately and compose the found fronts exactly
+ * by Cartesian product; do not certify a global front from partial fronts.
+ * Staffed problems must stay joint. */
+async function splitAcademic(highs,input,localPlans,limits,progress){
+  const start=performance.now(),{model,config,tutors,locked=[],excluded=[]}=input;
+  const ctx={model,config,tutors};const trials=[],found={},plans=localPlans.slice();
+  const compose=()=>{
+    if(!found.consult||!found.reinforce)return;
+    for(const c of found.consult)for(const r of found.reinforce){
+      const both=[c,r];const items=[...c.items,...r.items].sort((a,b)=>a.slot.localeCompare(b.slot)||a.type.localeCompare(b.type)||itemKey(a).localeCompare(itemKey(b)));
+      const errors=validatePlan(model,config,items,tutors,'academic',excluded);
+      const objectives={weekly:c.objectives.weekly+r.objectives.weekly,daily:c.objectives.daily+r.objectives.daily};
+      const q={mode:'academic',criterion:'balanced',items,errors,quality:both.some(p=>p.quality!=='local')?'milp-feasible':'local',proof:null,modelVersion:c.modelVersion,objectives,score:objectives.weekly,metrics:{consult:c.metrics.consult,reinforce:r.metrics.reinforce}};
+      if(!q.errors.length)plans.push(q);
+    }
+    progress(frontier(plans),trials.slice());
+  };
+  function sub(type){
+    const other=type==='consult'?'reinforce':'consult',cfg={...config,counts:{...config.counts,[other]:0},
+      profiles:type==='consult'?config.profiles:[],reinforceProfiles:type==='reinforce'?config.reinforceProfiles:[]};
+    const filtered={...input,config:cfg,locked:locked.filter(i=>i.type===type),excluded:excluded.filter(k=>k.startsWith(type+'~'))};
+    const subctx={model,config:cfg,tutors};const initial=frontier(localPlans.map(p=>makeResult(subctx,'academic',p.items.filter(i=>i.type===type),'local',null,filtered.excluded)));
+    return {filtered,initial};
+  }
+  const subByType=Object.fromEntries(TYPES.map(type=>[type,sub(type)]));
+  for(const type of TYPES)found[type]=subByType[type].initial;
+  for(const [i,type] of ['reinforce','consult'].entries()){
+    const {filtered,initial}=subByType[type],remaining=limits.milliseconds-(performance.now()-start);
+    if(remaining<400)break;
+    const budget=Math.min(remaining,Math.max(400,remaining/(TYPES.length-i)));
+    try{
+      const out=await optimizeMILP(highs,filtered,initial,{...limits,milliseconds:budget,perSolveMs:Math.min(1600,limits.perSolveMs),primaryOnly:true});
+      found[type]=frontier([...initial,...out.plans]);trials.push(...out.trials.map(t=>({...t,service:type})));
+      compose();
+    }catch(error){trials.push({service:type,error:String(error)});}
+  }
+  return {plans:frontier(plans),trials,elapsed:performance.now()-start,split:true};
+}
 export async function optimizeMILP(highs,input,localPlans,limits=MILP_LIMITS,progress=()=>{}){
+  if(input.mode==='academic'&&TYPES.every(type=>input.config.counts[type]>0))return splitAcademic(highs,input,localPlans,limits,progress);
   const start=performance.now(),{model,config,tutors,mode,locked=[],excluded=[]}=input;
   const ctx=prepare(model,config,tutors,excluded,locked);
   if(!ctx.candidates.length||!ctx.units.length)return {plans:frontier(localPlans),trials:[],elapsed:performance.now()-start};
@@ -131,9 +171,14 @@ export async function optimizeMILP(highs,input,localPlans,limits=MILP_LIMITS,pro
       const errors=validatePlan(model,config,items,tutors,mode,excluded);
       if(errors.length||locked.some(p=>!items.some(i=>itemKey(i)===itemKey(p)&&i.tutor===p.tutor&&i.pinned)))return null;
       const r=makeResult(ctx,mode,items,'milp-feasible',null,excluded);
+      // Validate independent recomputed count/coverage floors, not just WASM feasibility.
+      for(const [terms,op,target] of conditions){
+        const actual=terms===form.count?items.length:terms===form.weekly?r.objectives.weekly:terms===form.daily?r.objectives.daily:null;
+        if(actual!==null&&(op==='='?Math.abs(actual-target)>1e-5:op==='>='?actual<target-1e-5:actual>target+1e-5))return null;
+      }
       const v=metric==='count'?items.length:r.objectives[metric],objectiveValue=native.getObjectiveValue();
       if(Math.abs(v-objectiveValue)>Math.max(1e-5,Math.abs(v)*1e-7))return null;
-      const optimal=status===7;trial.value=v;trial.optimal=optimal;
+      const optimal=status===7&&Number.isFinite(bound)&&Math.abs(bound-v)<=Math.max(1e-5,Math.abs(v)*1e-7);trial.value=v;trial.optimal=optimal;
       r.proof={subproblem:name,status:optimal?'optimal':'feasible',objective:metric,value:v,bound:trial.bound,
         countCertified,domain:'contextos modelados y límites de cálculo declarados'};
       if(optimal&&certifiable&&countCertified)r.quality='certified';
@@ -150,15 +195,15 @@ export async function optimizeMILP(highs,input,localPlans,limits=MILP_LIMITS,pro
   const minCount=()=>[[form.count,countCertified?'=':'>=',bestCount]];
   const primaryW=run('semanal',form.weekly,minCount(),best('weekly'),'weekly');
   const w=best('weekly');
-  if(w&&primaryW?.optimal)run('semanal lexicográfico',form.daily,[...minCount(),[form.weekly,'>=',primaryW.r.objectives.weekly-EPS]],primaryW.r,'daily',true);
+  if(!limits.primaryOnly&&w&&primaryW?.optimal)run('semanal lexicográfico',form.daily,[...minCount(),[form.weekly,'>=',primaryW.r.objectives.weekly-EPS]],primaryW.r,'daily',true);
   const primaryD=run('diario',form.daily,minCount(),best('daily'),'daily');
-  if(primaryD?.optimal)run('diario lexicográfico',form.weekly,[...minCount(),[form.daily,'>=',primaryD.r.objectives.daily-EPS]],primaryD.r,'weekly',true);
+  if(!limits.primaryOnly&&primaryD?.optimal)run('diario lexicográfico',form.weekly,[...minCount(),[form.daily,'>=',primaryD.r.objectives.daily-EPS]],primaryD.r,'weekly',true);
   const low=best('daily')?.objectives.weekly,high=best('weekly')?.objectives.weekly;
-  if(Number.isFinite(low)&&high-low>EPS)for(const f of [.5,.25,.75]){
+  if(!limits.primaryOnly&&Number.isFinite(low)&&high-low>EPS)for(const f of [.5,.25,.75]){
     const floor=low+(high-low)*f;
     const seed=frontier(plans).filter(p=>p.objectives.weekly>=floor-EPS).sort((a,b)=>b.objectives.daily-a.objectives.daily)[0];
     const r=run('épsilon '+f,form.daily,[...minCount(),[form.weekly,'>=',floor]],seed,'daily');
-    if(r?.optimal)run('épsilon lexicográfico '+f,form.weekly,[...minCount(),[form.daily,'>=',r.r.objectives.daily-EPS]],r.r,'weekly',true);
+    if(r?.optimal)run('épsilon lexicográfico '+f,form.weekly,[...minCount(),[form.weekly,'>=',floor],[form.daily,'>=',r.r.objectives.daily-EPS]],r.r,'weekly',true);
   }
   return {plans:frontier(plans),trials,complexity:form.complexity,elapsed:performance.now()-start};
 }
