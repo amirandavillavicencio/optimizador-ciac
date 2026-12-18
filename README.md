@@ -34,3 +34,24 @@ En Settings → Pages, selecciona Deploy from a branch, main y /(root). La dispo
 `node test-engine.cjs /ruta/al/archivo-academico.json`
 
 La prueba usa el JSON local y verifica los dos campus, la cobertura, el respeto de restricciones, la asignación de tutores y los bloques fijados. El JSON académico y los registros personales no forman parte del repositorio.
+
+## Revisión del código
+
+El código fuente de JavaScript, HTML y CSS sigue las convenciones de formato de
+[Google Style Guides](https://google.github.io/styleguide/). Se conserva sin
+minificar para facilitar su lectura y mantenimiento.
+
+Para repetir la comprobación estática con Closure Compiler:
+
+```sh
+npx --yes --package=google-closure-compiler@20261216.0.0 google-closure-compiler --js engine.js --js app.js --checks_only --warning_level VERBOSE --language_in ECMASCRIPT_NEXT --language_out ECMASCRIPT_2021
+```
+
+Para generar una compilación local, sin reemplazar los archivos fuente:
+
+```sh
+npx --yes --package=google-closure-compiler@20261216.0.0 google-closure-compiler --js engine.js --js app.js --compilation_level SIMPLE --language_in ECMASCRIPT_NEXT --language_out ECMASCRIPT_NEXT --rewrite_polyfills=false --js_output_file ciac.compiled.js
+```
+
+La aplicación sigue funcionando directamente desde GitHub Pages. Estas
+herramientas requieren Node.js solo para revisar el código durante el desarrollo.
