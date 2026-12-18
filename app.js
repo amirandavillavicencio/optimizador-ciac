@@ -40,8 +40,8 @@ let raw = null;
 let model = null;
 let tutors = [];
 let profiles = [];
-let days = [0, 1, 2, 3, 4];
-let limits = {};
+let blockersByCampus = {};
+let legacyBlockers = [];
 let openingHours = {};
 const DEFAULT_WEIGHTS = [10, 20, 70];
 let weights = DEFAULT_WEIGHTS.slice();
@@ -61,8 +61,10 @@ try {
   );
   tutors = Array.isArray(saved.tutors) ? saved.tutors : [];
   profiles = Array.isArray(saved.profiles) ? saved.profiles : [];
-  days = saved.days || days;
-  limits = saved.limits || {};
+  blockersByCampus = saved.blockersByCampus || {};
+  legacyBlockers = Array.isArray(saved.legacyBlockers)
+    ? saved.legacyBlockers
+    : migrateBlockers(saved);
   openingHours = saved.openingHours || {};
   // Old presets have different meanings; keep only new method presets.
   if (saved.methodVersion === 2 && Array.isArray(saved.weights))
@@ -84,19 +86,17 @@ function persist() {
       JSON.stringify({
         tutors,
         profiles,
-        days,
-        limits,
+        blockersByCampus,
+        legacyBlockers,
         openingHours,
         weights,
         methodVersion: 2,
         subjectChoices,
         fields: Object.fromEntries(
-          ['campus', 'consult', 'reinforce', 'start-block', 'end-block'].map(
-            (id) => [
-              id,
-              byId(id).type === 'checkbox' ? byId(id).checked : byId(id).value,
-            ]
-          )
+          ['campus', 'consult', 'reinforce'].map((id) => [
+            id,
+            byId(id).type === 'checkbox' ? byId(id).checked : byId(id).value,
+          ])
         ),
       })
     );
@@ -141,27 +141,151 @@ function tableGrid(content, asTutor = false) {
     '</div>'
   );
 }
-function renderDays() {
-  byId('day-picks').innerHTML = engine.DAYS.map(
-    (d, i) =>
-      '<button type="button" data-day="' +
-      i +
-      '" class="' +
-      (days.includes(i) ? 'selected' : '') +
-      '">' +
-      d.slice(0, 3) +
-      '</button>'
-  ).join('');
-  queryAll('[data-day]').forEach(
+function migrateBlockers(saved) {
+  const days = Array.isArray(saved.days) ? saved.days : [0, 1, 2, 3, 4];
+  const limits = saved.limits || {};
+  const fields = saved.fields || {};
+  const result = [];
+  for (let day = 0; day < engine.DAYS.length; day++) {
+    const blocked = { consult: [], reinforce: [] };
+    for (const type of ['consult', 'reinforce']) {
+      const start =
+        limits[type + ':' + day + ':start'] || fields['start-block'] || '1';
+      const end =
+        limits[type + ':' + day + ':end'] || fields['end-block'] || '15';
+      const a = engine.BLOCKS.indexOf(+start),
+        b = engine.BLOCKS.indexOf(+end);
+      blocked[type] =
+        days.includes(day) && a >= 0 && b >= a
+          ? engine.BLOCKS.filter((_, i) => i < a || i > b)
+          : engine.BLOCKS.slice();
+    }
+    if (
+      blocked.consult.length === engine.BLOCKS.length &&
+      blocked.reinforce.length === engine.BLOCKS.length
+    ) {
+      result.push({ type: 'both', day, block: '*' });
+      continue;
+    }
+    for (const type of ['consult', 'reinforce']) {
+      if (blocked[type].length === engine.BLOCKS.length) {
+        result.push({ type, day, block: '*' });
+        blocked[type] = [];
+      }
+    }
+    for (const block of engine.BLOCKS) {
+      const c = blocked.consult.includes(block),
+        r = blocked.reinforce.includes(block);
+      if (c || r)
+        result.push({
+          type: c && r ? 'both' : c ? 'consult' : 'reinforce',
+          day,
+          block: String(block),
+        });
+    }
+  }
+  return result;
+}
+function campusBlockers() {
+  const campus = byId('campus').value;
+  return Object.hasOwn(blockersByCampus, campus)
+    ? blockersByCampus[campus]
+    : legacyBlockers;
+}
+function setCampusBlockers(items) {
+  blockersByCampus[byId('campus').value] = items;
+}
+function blockedActivity(type, slot) {
+  const [day, block] = slot.split(':');
+  return campusBlockers().some(
+    (r) =>
+      (r.type === 'both' || r.type === type) &&
+      r.day === +day &&
+      (r.block === '*' || r.block === block)
+  );
+}
+function renderBlockerSlots() {
+  const day = byId('blocker-day').value;
+  byId('blocker-slot').innerHTML = options([
+    ['*', 'Todo el día'],
+    ...fixedOpeningSlots()
+      .filter((s) => s.split(':')[0] === day)
+      .map((s) => {
+        const b = Number(s.split(':')[1]);
+        return [b, engine.blockLabel(b)];
+      }),
+  ]);
+}
+function renderBlockers() {
+  const entries = campusBlockers();
+  byId('blocker-empty').hidden = entries.length > 0;
+  byId('add-blocker').disabled = !fixedOpeningSlots().length;
+  byId('blocker-form').hidden = true;
+  byId('blocker-list').innerHTML = entries
+    .map((r, i) => {
+      const type =
+        r.type === 'both' ? 'Ambas actividades' : RESOURCE_NAMES[r.type];
+      const when =
+        engine.DAYS[r.day] +
+        ' · ' +
+        (r.block === '*' ? 'Todo el día' : engine.blockLabel(+r.block));
+      return (
+        '<div class="blocker-row"><div><strong>' +
+        escapeHtml(when) +
+        '</strong><span>' +
+        escapeHtml(type) +
+        '</span></div><button type="button" class="link-button" data-remove-blocker="' +
+        i +
+        '" aria-label="Quitar bloqueo de ' +
+        escapeHtml(when) +
+        '">Quitar</button></div>'
+      );
+    })
+    .join('');
+  queryAll('[data-remove-blocker]').forEach(
     (b) =>
       (b.onclick = () => {
-        const d = +b.dataset['day'];
-        days = days.includes(d) ? days.filter((x) => x !== d) : [...days, d];
-        renderDays();
+        setCampusBlockers(
+          campusBlockers().filter((_, i) => i !== +b.dataset['removeBlocker'])
+        );
+        renderBlockers();
         invalidate();
       })
   );
 }
+byId('add-blocker').onclick = () => {
+  const openDays = engine.DAYS.map((day, i) => [i, day]).filter(([i]) =>
+    fixedOpeningSlots().some((s) => s.startsWith(i + ':'))
+  );
+  if (!openDays.length) return;
+  byId('blocker-day').innerHTML = options(openDays);
+  byId('blocker-type').value = 'both';
+  renderBlockerSlots();
+  byId('blocker-form').hidden = false;
+  byId('blocker-type').focus();
+};
+byId('blocker-day').onchange = renderBlockerSlots;
+byId('cancel-blocker').onclick = () => {
+  byId('blocker-form').hidden = true;
+};
+byId('blocker-form').onsubmit = (e) => {
+  e.preventDefault();
+  const rule = {
+    type: byId('blocker-type').value,
+    day: +byId('blocker-day').value,
+    block: byId('blocker-slot').value,
+  };
+  const entries = campusBlockers();
+  const covers = (a, b) =>
+    a.day === b.day &&
+    (a.type === 'both' || a.type === b.type) &&
+    (a.block === '*' || a.block === b.block);
+  if (!entries.some((r) => covers(r, rule))) {
+    setCampusBlockers([...entries.filter((r) => !covers(rule, r)), rule]);
+  }
+  renderBlockers();
+  invalidate();
+};
 function openingSchedule() {
   return openingHours[byId('campus').value] || {};
 }
@@ -254,56 +378,14 @@ function renderOpeningHours() {
       }
       openingHours[byId('campus').value] = current;
       renderOpeningHours();
+      renderBlockers();
       invalidate();
     };
   });
   queryAll('[data-close-day]').forEach((el) => {
     el.onchange = () => {
       openingSchedule()[+el.dataset['closeDay']].end = +el.value;
-      invalidate();
-    };
-  });
-}
-function renderLimits() {
-  byId('restrictions').innerHTML = TYPES.filter((t) => t !== 'opening')
-    .map(
-      (t) =>
-        '<fieldset><legend>' +
-        RESOURCE_NAMES[t] +
-        '</legend>' +
-        engine.DAYS.map(
-          (d, i) =>
-            '<div class="limit-row"><span>' +
-            d.slice(0, 3) +
-            '</span>' +
-            ['start', 'end']
-              .map(
-                (k) =>
-                  '<select aria-label="' +
-                  escapeHtml(RESOURCE_NAMES[t] + ' ' + d + ' ' + k) +
-                  '" data-limit="' +
-                  t +
-                  ':' +
-                  i +
-                  ':' +
-                  k +
-                  '"><option value="">General</option>' +
-                  options(
-                    engine.BLOCKS.map((b) => [b, engine.blockLabel(b)]),
-                    [String(limits[t + ':' + i + ':' + k] ?? '')]
-                  ) +
-                  '</select>'
-              )
-              .join('') +
-            '</div>'
-        ).join('') +
-        '</fieldset>'
-    )
-    .join('');
-  queryAll('[data-limit]').forEach((el) => {
-    el.value = limits[el.dataset['limit']] ?? '';
-    el.onchange = () => {
-      limits[el.dataset['limit']] = el.value;
+      renderBlockers();
       invalidate();
     };
   });
@@ -470,28 +552,9 @@ function getConfig() {
       'Indica cuántos bloques de consultoría o reforzamiento tienes.'
     );
   }
-  if (!days.length) {
-    throw Error('Selecciona al menos un día para las actividades.');
-  }
   const allowed = { opening: openingSlots };
-  for (const t of ['consult', 'reinforce']) {
-    allowed[t] = [];
-    for (const d of days) {
-      const start = limits[t + ':' + d + ':start'] || byId('start-block').value;
-      const end = limits[t + ':' + d + ':end'] || byId('end-block').value;
-      const a = engine.BLOCKS.indexOf(+start);
-      const b = engine.BLOCKS.indexOf(+end);
-      if (a > b) {
-        throw Error(
-          'Límite invertido: ' + RESOURCE_NAMES[t] + ' ' + engine.DAYS[d]
-        );
-      }
-      allowed[t].push(
-        ...engine.BLOCKS.slice(a, b + 1)
-          .map((x) => d + ':' + x)
-          .filter((s) => openingSlots.includes(s))
-      );
-    }
+  for (const type of ['consult', 'reinforce']) {
+    allowed[type] = openingSlots.filter((slot) => !blockedActivity(type, slot));
   }
   if (
     counts.consult &&
@@ -548,6 +611,7 @@ function updateModel() {
     );
     renderAnalysis();
     renderOpeningHours();
+    renderBlockers();
     invalidate();
   } catch (e) {
     model = null;
@@ -1483,13 +1547,7 @@ queryAll('.tab').forEach(
 queryAll('[data-go]').forEach(
   (b) => (b.onclick = () => showView(b.dataset['go']))
 );
-for (const id of ['start-block', 'end-block']) {
-  byId(id).innerHTML = options(
-    engine.BLOCKS.map((b) => [b, engine.blockLabel(b)]),
-    [savedFields[id] || (id === 'start-block' ? '1' : '15')]
-  );
-}
-for (const id of ['consult', 'reinforce', 'start-block', 'end-block']) {
+for (const id of ['consult', 'reinforce']) {
   byId(id).onchange = invalidate;
 }
 byId('clear-profiles').onclick = () => {
@@ -1507,9 +1565,8 @@ byId('add-profile').onclick = () => {
   renderProfiles();
   invalidate();
 };
-renderDays();
 renderOpeningHours();
-renderLimits();
+renderBlockers();
 renderProfiles();
 renderTutors();
 renderResult();

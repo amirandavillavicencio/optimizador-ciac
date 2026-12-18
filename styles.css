@@ -915,3 +915,36 @@ dialog::backdrop {
 .allocation-summary strong {
   color: #262630;
 }
+
+.blocker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+}
+.blocker-row strong,
+.blocker-row span {
+  display: block;
+}
+.blocker-row span {
+  color: var(--muted);
+}
+.blocker-form {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fafafd;
+}
+.blocker-form[hidden] {
+  display: none;
+}
+.blocker-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}

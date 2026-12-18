@@ -75,22 +75,45 @@
               día.
             </p>
             <div id="opening-hours"></div>
-            <details class="advanced">
-              <summary>Restricciones de atención (opcional)</summary>
-              <label>Días habilitados para actividades</label>
-              <div id="day-picks" class="day-picks"></div>
+            <div class="sectionline"></div>
+            <div class="sectionhead">
+              Bloqueos opcionales
+              <button id="add-blocker" class="link-button" type="button">
+                + Añadir
+              </button>
+            </div>
+            <p id="blocker-empty" class="micro">Sin bloqueos.</p>
+            <div id="blocker-list"></div>
+            <form id="blocker-form" class="blocker-form" hidden>
+              <label for="blocker-type">Actividad</label>
+              <select id="blocker-type">
+                <option value="both">Consultoría y reforzamiento</option>
+                <option value="consult">Consultoría</option>
+                <option value="reinforce">Reforzamiento</option>
+              </select>
               <div class="field-two">
                 <div>
-                  <label for="start-block">Desde bloque</label
-                  ><select id="start-block"></select>
+                  <label for="blocker-day">Día</label
+                  ><select id="blocker-day"></select>
                 </div>
                 <div>
-                  <label for="end-block">Hasta bloque</label
-                  ><select id="end-block"></select>
+                  <label for="blocker-slot">Bloque a excluir</label
+                  ><select id="blocker-slot"></select>
                 </div>
               </div>
-              <div id="restrictions"></div>
-            </details>
+              <div class="blocker-actions">
+                <button
+                  type="button"
+                  id="cancel-blocker"
+                  class="button outline small"
+                >
+                  Cancelar
+                </button>
+                <button type="submit" class="button primary small">
+                  Guardar bloqueo
+                </button>
+              </div>
+            </form>
           </section>
           <section class="panel setup-panel">
             <div class="panel-title">Semana de funcionamiento</div>
