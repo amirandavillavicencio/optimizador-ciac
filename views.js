@@ -4,6 +4,8 @@ import {
 } from './data-model.js';
 import {openSlots, allowedPairs, allowedSlots, itemKey} from './constraints.js';
 import {CRITERIA} from './engine.js';
+import {MODEL_VERSION} from './coverage.js';
+import {distributionCounts,distributionSettings} from './distribution.js';
 import {esc, sel, chk, dis, options, areaClass, areaLabel, blockOption,
   calendarHtml, availabilityHtml} from './calendar.js';
 
@@ -15,7 +17,7 @@ export function activityChoices(model, config) {
 const typeName = (type) => type === 'both' ? 'Ambas actividades' : TYPE_LABEL[type];
 const number = (val) => Number(val || 0).toLocaleString('es-CL', {maximumFractionDigits: 1});
 const pct = (val) => val==null?'—':`${number(val)} %`;
-const qualityLabel=p=>p?.quality==='certified'?'Óptimo certificado para el subproblema de firmas modeladas':p?.quality==='milp-feasible'?'Solución MILP factible, sin certificado global':p?.quality==='manual'?'Edición manual, fuera de la frontera calculada':p?.modelVersion?'Solución local factible, aproximada':'Modelo anterior; recalcular';
+const qualityLabel=p=>p?.quality==='operational'?'Alternativa operativa factible, aproximada':p?.quality==='certified'?'Óptimo certificado para el subproblema de firmas modeladas':p?.quality==='milp-feasible'?'Solución MILP factible, sin certificado global':p?.quality==='manual'?'Edición manual, fuera de la frontera calculada':p?.modelVersion?'Solución local factible, aproximada':'Modelo anterior; recalcular';
 const slotsCount = (config) => openSlots(config).length;
 const labels = (model, config) => activeCourses(model)
   .map((c) => [c.sigla, `${c.sigla} · ${c.name}`]);
@@ -25,6 +27,7 @@ export function planningView(model, config, ui) {
   const courseOptions = labels(model, config);
   const enabledPairs = allowedPairs(model, config);
   const opened = slotsCount(config);
+  const temporal=distributionSettings(config);
   const openDays = DAYS.map((day, i) => [i, day]).filter(([i]) =>
     openSlots(config).some((s) => slotParts(s)[0] === i));
   return `<div class="page-header"><div><h1>Planificación</h1>
@@ -95,6 +98,16 @@ export function planningView(model, config, ui) {
             <input type="number" min="1" max="45" aria-label="Bloques reservados de reforzamiento" data-change="reserve-count" data-type="reinforce" data-index="${i}" value="${esc(profile.qty)}">
             <button class="small danger" data-action="remove-reserve" data-type="reinforce" data-index="${i}">Quitar</button></div>`).join('')}
         </div>
+        <div class="rule"><h3>Distribución horaria</h3>
+          <label class="field">Preferencia operativa<select data-change="distribution-mode">
+            ${options([['both','Comparar franjas y opciones de tarde'],['spread','Distribuir entre franjas'],['afternoon','Mayor presencia en la tarde'],['off','Solo criterio académico']],temporal.mode)}</select></label>
+          <label class="field">Actividades<select data-change="distribution-scope"${dis(temporal.mode==='off')}>
+            ${options([['both','Consultorías y reforzamientos'],['consult','Consultorías'],['reinforce','Reforzamientos']],temporal.scope)}</select></label>
+          <label class="field">Referencia académica<select data-change="distribution-reference"${dis(temporal.mode==='off')}>
+            ${options([['weekly','Mayor alcance semanal encontrado'],['daily','Mayor oportunidad diaria encontrada'],['balanced','Punto representativo de Pareto']],temporal.reference)}</select></label>
+          <label class="field">Pérdida máxima aceptable (puntos porcentuales)<input type="number" min="0" max="100" step="any" data-change="distribution-loss" value="${esc(temporal.maxLoss)}"${dis(temporal.mode==='off')}></label>
+          <p class="caption">0 = sin pérdida. El límite se aplica por separado a cada índice semanal y diario de consultorías y reforzamientos. Se conservan los recursos y reservas de la referencia.</p>
+        </div>
         <div class="rule"><p class="caption">Se permite una consultoría y un reforzamiento simultáneos, con tutores diferentes. La apertura es fija.</p></div>
       </div>
     </section></div>`;
@@ -110,24 +123,30 @@ function shareLine(items, type) {
 }
 function distinctEntries(plans,current){
   const entries=Object.entries(plans).sort(([a],[b])=>Number(b===current)-Number(a===current));
-  return entries.filter(([k,p],i)=>k==='manual'||!p.objectives||!entries.slice(0,i).some(([other,q])=>other!=='manual'&&q.objectives&&q.items.length===p.items.length&&Math.abs(q.objectives.weekly-p.objectives.weekly)<1e-7&&Math.abs(q.objectives.daily-p.objectives.daily)<1e-7));
+  return entries.filter(([k,p],i)=>k==='manual'||p.operational||!p.objectives||!entries.slice(0,i).some(([other,q])=>other!=='manual'&&!q.operational&&q.objectives&&q.items.length===p.items.length&&Math.abs(q.objectives.weekly-p.objectives.weekly)<1e-7&&Math.abs(q.objectives.daily-p.objectives.daily)<1e-7));
+}
+const signedPP=x=>x==null?'—':(x>=0?'+':'')+Number(x).toLocaleString('es-CL',{maximumFractionDigits:3})+' pp';
+function operationalText(p){
+  const o=p.operational;
+  return `Referencia: ${esc(CRITERIA[o.reference].label)} · límite ${number(o.maxLoss)} pp<br>`+
+    Object.entries(o.loss).map(([t,v])=>`${t==='consult'?'C':'R'}: pérdida semanal ${signedPP(v.weekly)}, diaria ${signedPP(v.daily)}`).join('<br>');
 }
 function compareView(plans, current) {
   return `<div class="panel comparison"><div class="panel-header">
     <h2>Comparar soluciones de Pareto</h2><button class="small" data-action="compare">Cerrar</button></div>
     <div class="table-scroll"><table class="comparison-table"><thead><tr>
     <th>Criterio</th><th>Consultorías</th><th>Refuerzos</th><th>Índice semanal C / R</th>
-    <th>Índice diario C / R</th><th>Objetivos W / D</th><th></th></tr></thead><tbody>
+    <th>Índice diario C / R</th><th>Objetivos W / D</th><th>M / A / T · C / R</th><th>Diferencia respecto a referencia</th><th></th></tr></thead><tbody>
     ${distinctEntries(plans,current).map(([key,p]) => {
       if (!p.metrics) return '';
-      const c = p.metrics.consult, r = p.metrics.reinforce;
+      const c = p.metrics.consult, r = p.metrics.reinforce, bands=distributionCounts(p.items);
       return `<tr class="${key === current ? 'selected-row' : ''}">
       <td><strong>${esc(CRITERIA[key]?.label||key)}</strong><br><small>${esc(qualityLabel(p))}</small></td><td>${c.assigned}/${c.requested}</td>
       <td>${r.assigned}/${r.requested}</td><td>${c.requested ? pct(c.weeklyIndex) : '—'} / ${r.requested ? pct(r.weeklyIndex) : '—'}</td>
       <td>${c.requested ? pct(c.dailyIndex) : '—'} / ${r.requested ? pct(r.dailyIndex) : '—'}</td>
-      <td>${p.objectives?number(p.objectives.weekly)+' / '+number(p.objectives.daily):'—'}</td><td><button class="small" data-action="criterion" data-value="${key}"${dis(key === current)}>${key === current ? 'Actual' : 'Ver horario'}</button></td></tr>`;
+      <td>${p.objectives?number(p.objectives.weekly)+' / '+number(p.objectives.daily):'—'}</td><td>C: ${bands.consult.join(' / ')}<br>R: ${bands.reinforce.join(' / ')}</td><td>${p.operational?operationalText(p):'—'}</td><td><button class="small" data-action="criterion" data-value="${key}"${dis(key === current)}>${key === current ? 'Actual' : 'Ver horario'}</button></td></tr>`;
     }).join('')}</tbody></table></div><div class="panel-body caption">
-    C: consultorías. R: reforzamientos. Se comparan alcance semanal y diario sin suma ponderada; cada alternativa calculada (excepto edición manual) es no dominada entre las soluciones encontradas (no necesariamente toda la frontera). Cupos y firmas no representan estudiantes ni probabilidades.
+    C: consultorías. R: reforzamientos. M: mañana (1–8), A: almuerzo, T: tarde (9–16). Las alternativas académicas son no dominadas entre las soluciones encontradas, no necesariamente en toda la frontera. Las alternativas operativas se muestran por separado y pueden estar dominadas académicamente dentro del límite elegido. Cupos y firmas no representan estudiantes ni probabilidades.
     </div></div>`;
 }
 export function scheduleView(model, workspace, team, ui) {
@@ -181,6 +200,8 @@ export function scheduleView(model, workspace, team, ui) {
       </div>
     </section>
     ${plan ? `<p class="status-line">${esc(qualityLabel(plan))}${plan.search?.reason?' · '+esc(plan.search.reason):''}</p>` : ''}
+    ${ready&&plan.distributionSearch&&plan.distributionSearch.mode!=='off'?'<p class="status-line">'+(plan.distributionSearch.found.length?'Alternativas operativas disponibles en el selector y en Comparar.':'No se encontró otra distribución dentro del límite elegido. La búsqueda aproximada no demuestra que sea imposible.')+'</p>':''}
+    ${ready&&plan.operational?'<p class="status-line">'+operationalText(plan)+'</p>':''}
     ${!plan ? '<p class="status-line">Genera propuestas con los parámetros definidos en Planificación.</p>' : ''}
     ${plan && workspace.dirty ? '<p class="status-line warning">La configuración o los tutores cambiaron. El horario anterior se conserva para revisión; recalcula antes de confirmar.</p>' : ''}
     ${ready && !workspace.dirty && pending ? '<p class="status-line warning">Quedaron bloques pendientes con las restricciones y la búsqueda actual. No se presume que sea imposible otra solución.</p>' : ''}
@@ -219,7 +240,7 @@ export function analysisView(model, config, ui, plan) {
     <div class="rule"><h3>Integridad curricular</h3>
       <p class="caption">Paralelos: ${model.trajectories.summary.verifiable} verificables en el alcance curricular registrado · ${model.trajectories.summary.partial} parciales · ${model.trajectories.summary.indeterminate} indeterminados. Firmas modeladas: ${number(model.trajectories.summary.signatureCount)}. Contextos con enumeración limitada: ${number(model.trajectories.summary.truncatedContexts)}; incompatibles: ${number(model.trajectories.summary.incompatibleContexts)}. Ningún testigo omite dominios horarios conocidos. No acredita cargas individuales completas.</p>
       <p class="caption">Presencia potencial: ventana entre clases o franja adyacente, sin conflicto observado. Tener clase ese día, por sí solo, no acredita presencia en esta franja. La distancia temporal es descriptiva.</p></div>
-    ${plan?.metrics && plan.modelVersion===4 ? `<div class="rule"><h3>Índices de la propuesta</h3>
+    ${plan?.metrics && plan.modelVersion===MODEL_VERSION ? `<div class="rule"><h3>Índices de la propuesta</h3>
     <div class="table-scroll"><table class="comparison-table"><thead><tr><th>Recurso</th><th>Alcance semanal ajustado</th><th>Oportunidad diaria ajustada</th><th>Semanal mín / media / máx</th><th>Diaria mín / media / máx</th><th>Diaria por días académicos</th><th>Cupos modelados / asociados</th></tr></thead><tbody>
     ${TYPES.map(t=>{const m=plan.metrics[t];return `<tr><td>${TYPE_LABEL[t]}</td>
        <td>${m.requested?pct(m.weeklyIndex):'—'}</td><td>${m.requested?pct(m.dailyIndex):'—'}</td>

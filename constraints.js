@@ -4,9 +4,12 @@ import {
   canonicalAreas, pairKey, slotParts, slotLabel, evidence, isOpportunity,
 } from './data-model.js';
 
+import {DEFAULT_DISTRIBUTION,distributionErrors} from './distribution.js';
+
 export const emptyConfig = () => ({
   opening: {}, counts: {consult: 0, reinforce: 0},
   blockers: [], profiles: [], reinforceProfiles: [], subjects: [], pairs: null,
+  distribution: {...DEFAULT_DISTRIBUTION},
 });
 export function openSlots(config) {
   return DAYS.flatMap((_, day) => {
@@ -39,7 +42,7 @@ export function allowedPairs(model, config) {
     config.pairs.includes(pair));
 }
 export function configErrors(model, config) {
-  const errors = [];
+  const errors = distributionErrors(config);
   const active = activeAreas(model);
   const subjects = activeCourses(model).map((c) => c.sigla);
   for (const type of TYPES) {

@@ -31,6 +31,7 @@ with sync_playwright() as p:
  const raw=await fetch('./data/horarios-2027-1.json').then(r=>r.json());
  const t0=performance.now(),model=D.parseAcademic(raw,campus,'2027-1'),config=C.emptyConfig(),parseMs=performance.now()-t0;
  config.opening=Object.fromEntries(Array.from({length:5},(_,day)=>[day,{start:3,end:day<3?11:9}]));
+ config.distribution.maxLoss=0.6;
  config.counts={consult:mode==='academic'?10:4,reinforce:mode==='academic'?reinforce:reinforce?3:0};
  let tutors=[],locked=[],excluded=[];
  if(mode==='staffed'){
@@ -43,12 +44,13 @@ with sync_playwright() as p:
  const start=performance.now();let previous=start,maxGap=0,beats=0;const id=setInterval(()=>{const now=performance.now();maxGap=Math.max(maxGap,now-previous);previous=now;beats++;},25);
  return await new Promise((resolve,reject)=>{
  const w=new Worker('./worker.js',{type:'module'});let local,localMs;
- const sum=p=>Object.values(p).map(v=>({criterion:v.criterion,n:v.items.length,objectives:v.objectives,quality:v.quality,proof:v.proof,errors:C.validatePlan(model,config,v.items,tutors,mode,excluded),pins:locked.every(x=>v.items.some(i=>C.itemKey(i)===C.itemKey(x)&&i.tutor===x.tutor&&i.pinned)),slots:v.items.filter(i=>i.type==='consult').map(i=>i.slot),search:v.search}));
- const timeout=setTimeout(()=>{clearInterval(id);w.terminate();reject(Error('timeout'))},25000);
+ const sum=p=>Object.values(p).map(v=>({criterion:v.criterion,n:v.items.length,objectives:v.objectives,quality:v.quality,operational:v.operational,proof:v.proof,errors:C.validatePlan(model,config,v.items,tutors,mode,excluded),pins:locked.every(x=>v.items.some(i=>C.itemKey(i)===C.itemKey(x)&&i.tutor===x.tutor&&i.pinned)),slots:v.items.filter(i=>i.type==='consult').map(i=>i.slot),search:v.search}));
+ const timeout=setTimeout(()=>{clearInterval(id);w.terminate();reject(Error('timeout'))},30000);
  w.onmessage=({data})=>{if(data.error){clearInterval(id);clearTimeout(timeout);w.terminate();reject(Error(data.error));return;}
  if(data.partial){local=sum(data.proposals);localMs=performance.now()-start;return;}
  clearInterval(id);clearTimeout(timeout);w.terminate();const final=sum(data.proposals);
- resolve({campus,reinforce,mode,fault,parseMs,localMs,elapsedMs:performance.now()-start,beats,maxGap,summary:model.trajectories.summary,local,final,errors:final.flatMap(v=>v.errors),nonDominated:final.every(a=>!final.some(b=>b.n>a.n||b.n===a.n&&b.objectives.weekly>=a.objectives.weekly-1e-7&&b.objectives.daily>=a.objectives.daily-1e-7&&(b.objectives.weekly>a.objectives.weekly+1e-7||b.objectives.daily>a.objectives.daily+1e-7)))});
+ const operationalOK=Object.values(data.proposals).filter(v=>v.operational).every(v=>{const ref=data.proposals[v.operational.reference];return D.TYPES.every(t=>!ref.metrics[t].requested||(v.metrics[t].assigned===ref.metrics[t].assigned&&['weekly','daily'].every(k=>(ref.metrics[t][k+'Index']??0)-(v.metrics[t][k+'Index']??0)<=config.distribution.maxLoss+1e-7)));});
+ resolve({campus,reinforce,mode,fault,parseMs,localMs,elapsedMs:performance.now()-start,beats,maxGap,summary:model.trajectories.summary,local,final,errors:final.flatMap(v=>v.errors),operationalOK,nonDominated:final.filter(a=>!a.operational).every(a=>!final.filter(b=>!b.operational).some(b=>b.n>a.n||b.n===a.n&&b.objectives.weekly>=a.objectives.weekly-1e-7&&b.objectives.daily>=a.objectives.daily-1e-7&&(b.objectives.weekly>a.objectives.weekly+1e-7||b.objectives.daily>a.objectives.daily+1e-7)))});
  };w.onerror=e=>{clearInterval(id);clearTimeout(timeout);reject(Error(e.message))};
  w.postMessage({model,config,tutors,mode,locked,excluded});});
  }"""
@@ -66,8 +68,8 @@ with sync_playwright() as p:
   try: result=pg.evaluate(js,dict(campus=campus,reinforce=r,mode=mode,fault=fault))
   finally:stop.set();th.join()
   result.update(rssBaselineMiB=rss0,rssPeakMiB=max(samples+[rss0]),pageErrors=errors[:])
-  assert not result['errors'] and result['nonDominated'] and all(v['pins'] for v in result['final']),result
-  if fault: assert result['local'] and result['final'] and all(v['quality']=='local' for v in result['final']),result
+  assert not result['errors'] and result['nonDominated'] and result['operationalOK'] and all(v['pins'] for v in result['final']),result
+  if fault: assert result['local'] and result['final'] and all(v['quality'] in ('local','operational') for v in result['final']),result
   else:
    expected=(10+r) if mode=='academic' else (6 if r else 4)
    assert all(v['n']==expected for v in result['final']),result

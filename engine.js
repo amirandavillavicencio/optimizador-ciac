@@ -2,9 +2,11 @@
 import {slotParts,TYPES,evidence} from './data-model.js';
 import {itemKey,bucketId,configErrors,validatePlan,tutorCanTake,tutorEligible} from './constraints.js';
 import {prepare,evaluate,accessValue,EPS,MODEL_VERSION,objectiveSpec} from './coverage.js';
+import {band,distributionSettings,distributionCounts,temporalRank,rankCompare,academicLoss,withinLoss} from './distribution.js';
 export {accessValue,prepare};
 export const CRITERIA=Object.freeze({
   balanced:{label:'Punto representativo de Pareto'},weekly:{label:'Alcance semanal'},daily:{label:'Oportunidad diaria'},
+  'temporal-spread':{label:'Distribución por franjas'},'temporal-afternoon':{label:'Mayor presencia en la tarde'},
   'pareto-1':{label:'Alternativa Pareto 1'},'pareto-2':{label:'Alternativa Pareto 2'},manual:{label:'Edición manual'},
 });
 export const LOCAL_LIMITS=Object.freeze({iterations:8,unitVisits:25000000});
@@ -202,7 +204,7 @@ export function dominates(a,b){
   return x.weekly>=y.weekly-EPS&&x.daily>=y.daily-EPS&&(x.weekly>y.weekly+EPS||x.daily>y.daily+EPS);
 }
 export function frontier(plans){
-  const valid=plans.filter(p=>p?.objectives&&!p.errors?.length);
+  const valid=plans.filter(p=>p?.objectives&&!p.errors?.length&&!p.operational);
   const unique=[];
   for(const p of valid){
     const existing=unique.findIndex(q=>q.items.length===p.items.length&&Math.abs(q.objectives.weekly-p.objectives.weekly)<EPS&&Math.abs(q.objectives.daily-p.objectives.daily)<EPS);
@@ -236,10 +238,104 @@ export function solveLocalPlans(model,config,tutors,mode='academic',locked=[],ex
   }
   return {errors:[],ctx,plans};
 }
+/** Separate operational search. Academic objectives and Pareto labels are unchanged.
+ * Every candidate retains the reference resource/bucket counts and passes both
+ * per-service index floors; the final result is independently evaluated.
+ * A time/visit limit bounds the additional worker work, not the allowed loss. */
+export function withOperational(ctx,mode,plans,excluded=[]){
+  const map=labelFrontier(plans),cfg=distributionSettings(ctx.config),ref=map[cfg.reference];
+  if(cfg.mode==='off'||!ref||!ref.items.length)return map;
+  const selected=TYPES.filter(t=>cfg.scope==='both'||t===cfg.scope);
+  const unitType=ctx.units.map(u=>ctx.candidates[u.ids[0]].item.type);
+  const totals=items=>{
+    const covered=new Uint8Array(ctx.units.length),values=Object.fromEntries(TYPES.map(t=>[t,[0,0]]));
+    for(const item of items)for(const u of ctx.byKey.get(itemKey(item)).units)if(!covered[u]){
+      covered[u]=1;const v=values[unitType[u]];v[0]+=ctx.weightsW[u];v[1]+=ctx.weightsD[u];
+    }
+    return {covered,values};
+  };
+  const floor=Object.fromEntries(TYPES.map(t=>[t,['weekly','daily'].map(k=>
+    Math.max(0,(ref.metrics[t][k+'Index']??0)-cfg.maxLoss)*ref.metrics[t].allCupos/100)]));
+  const meets=(values,t)=>values[0]>=floor[t][0]-EPS&&values[1]>=floor[t][1]-EPS;
+  const signature=items=>items.map(itemKey).sort().join(';');
+  const countBuckets=items=>{const a=new Map();for(const i of items)a.set(bucketId(i),(a.get(bucketId(i))||0)+1);return JSON.stringify([...a].sort());};
+  const refBuckets=countBuckets(ref.items);
+  const seeds=[ref,...plans.filter(p=>p&&!p.errors?.length&&countBuckets(p.items)===refBuckets&&
+    withinLoss(academicLoss(ref,p),cfg.maxLoss))];
+  const uniqueSeeds=[...new Map(seeds.map(p=>[signature(p.items),p])).values()];
+  const modes=cfg.mode==='both'?['spread','afternoon']:[cfg.mode];
+  const report={...cfg,found:[],limited:false};
+  for(const goal of modes){
+    // Retain the best available feasible result even when the additional search is interrupted.
+    const deadline=performance.now()+1400;
+    let visits=0,repairs=0,stopped=false;
+    const exhausted=()=>visits>=12000000||performance.now()>=deadline;
+    const rank=items=>temporalRank(distributionCounts(items),cfg.scope,goal);
+    const referenceRank=rank(ref.items);
+    const sorted=uniqueSeeds.slice().sort((a,b)=>rankCompare(rank(b.items),rank(a.items)));
+    let best=sorted[0].items;
+    for(const seed of sorted.slice(0,5)){
+      let items=seed.items;
+      for(let step=0;step<12;step++){
+        if(exhausted()){stopped=true;break;}
+        const current=rank(items);
+        let next=null,nextRank=current,nextScore=null;
+        const counts=distributionCounts(items);
+        for(let i=0;i<items.length&&!exhausted();i++){
+          const old=items[i];if(old.pinned||!selected.includes(old.type))continue;
+          const rest=items.filter((_,j)=>i!==j),r=totals(rest),existing=new Set(rest.map(x=>x.type+':'+x.slot));
+          visits+=rest.reduce((n,x)=>n+ctx.byKey.get(itemKey(x)).units.length,0);
+          const row=counts[old.type];row[band(old.slot)]--;
+          for(const c of ctx.groups.get(bucketId(old))||[]){
+            if(exhausted())break;
+            if(c.key===itemKey(old)||existing.has(c.item.type+':'+c.item.slot)||band(c.item.slot)===band(old.slot))continue;
+            row[band(c.item.slot)]++;
+            const target=temporalRank(counts,cfg.scope,goal);
+            row[band(c.item.slot)]--;
+            const cmp=rankCompare(target,nextRank);
+            if(rankCompare(target,current)<=0||cmp<0)continue;
+            const value=r.values[old.type].slice();
+            visits+=c.units.length;
+            for(const u of c.units)if(!r.covered[u]){value[0]+=ctx.weightsW[u];value[1]+=ctx.weightsD[u];}
+            if(!meets(value,old.type))continue;
+            const other=TYPES.find(t=>t!==old.type),combined=value.map((v,k)=>v+r.values[other][k]);
+            const score=cfg.reference==='daily'?[combined[1],combined[0]]:combined;
+            if(cmp===0&&nextScore&&rankCompare(score,nextScore)<=EPS)continue;
+            let proposal;
+            if(mode==='academic')proposal=[...rest,{...c.item,tutor:null}];
+            else{
+              const tutor=c.tutors.find(t=>tutorCanTake(t,c.item,rest));
+              if(tutor)proposal=[...rest,{...c.item,tutor:tutor.id}];
+              else if(c.tutors.length&&repairs++<24)proposal=assignTeam([...rest,c.item],ctx.tutors,2500).items;
+            }
+            if(!proposal||validatePlan(ctx.model,ctx.config,proposal,ctx.tutors,mode,excluded).length)continue;
+            next=proposal;nextRank=target;nextScore=score;
+          }
+          row[band(old.slot)]++;
+        }
+        if(!next)break;
+        items=next;
+        if(rankCompare(rank(items),rank(best))>0)best=items;
+      }
+      if(exhausted()){stopped=true;break;}
+    }
+    report.limited ||= stopped;
+    if(rankCompare(rank(best),referenceRank)<=0)continue;
+    const plan=makeResult(ctx,mode,best,'operational',null,excluded),loss=academicLoss(ref,plan);
+    if(plan.errors.length||!withinLoss(loss,cfg.maxLoss)||countBuckets(plan.items)!==refBuckets)continue;
+    if(Object.values(map).some(p=>p.operational&&signature(p.items)===signature(plan.items)))continue;
+    const key='temporal-'+goal;
+    map[key]={...plan,criterion:key,operational:{goal,scope:cfg.scope,reference:cfg.reference,maxLoss:cfg.maxLoss,loss,
+      referenceDistribution:distributionCounts(ref.items),distribution:distributionCounts(plan.items),limited:stopped}};
+    report.found.push(key);
+  }
+  for(const p of Object.values(map))p.distributionSearch=report;
+  return map;
+}
 export function solveAlternatives(model,config,tutors,mode,locked=[],excluded=[]){
   const r=solveLocalPlans(model,config,tutors,mode,locked,excluded);
   if(r.errors.length)return Object.fromEntries(['balanced','weekly','daily'].map(criterion=>[criterion,{mode,criterion,items:locked,errors:r.errors}]));
-  return labelFrontier(r.plans);
+  return withOperational(r.ctx,mode,r.plans,excluded);
 }
 export function solve(model,config,tutors,mode='academic',criterion='balanced',locked=[],excluded=[]){
   const r=solveAlternatives(model,config,tutors,mode,locked,excluded);return r[criterion]||r.balanced;

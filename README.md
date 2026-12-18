@@ -9,11 +9,11 @@ directamente en GitHub Pages, sin cuentas ni servidor. HiGHS se distribuye local
 
 1. **Planificación:** selecciona campus y período, define apertura y cierre,
    cantidad de bloques semanales de consultoría y reforzamiento, bloqueos
-   puntuales y reservas opcionales. Las combinaciones automáticas disponibles
+   puntuales y reservas opcionales. Configura la preferencia de distribución horaria y la pérdida académica máxima aceptable en puntos porcentuales (0 por defecto). Las combinaciones automáticas disponibles
    se pueden habilitar o deshabilitar. El horario fijo no consume los bloques
    de atención.
 2. **Horarios recomendados:** genera y compara las propuestas no dominadas de alcance semanal y oportunidad diaria; cambia entre análisis académico
-   y con tutores. Filtra las actividades en el mismo calendario. Selecciona
+   y con tutores. Compara también las alternativas operativas dentro del límite elegido, con el desglose mañana/almuerzo/tarde y sus diferencias respecto de la referencia. Filtra las actividades en el mismo calendario. Selecciona
    un bloque para revisar la justificación contrafactual, escoger una
    alternativa, editarlo, fijarlo o descartarlo. Confirma el horario y expórtalo
    a JSON o imprímelo como PDF. El análisis académico se despliega dentro de
@@ -62,7 +62,8 @@ La formulación, integridad curricular, restricciones y certificación se docume
 - `data-model.js`, `trajectories.js`: lectura, integridad y evidencia curricular.
 - `coverage.js`: firmas, objetivos, indicadores y cobertura ponderada.
 - `constraints.js`: reglas operativas y elegibilidad de tutores.
-- `engine.js`: búsqueda local, frontera y explicación contrafactual.
+- `engine.js`: búsqueda local, frontera, alternativas operativas y explicación contrafactual.
+- `distribution.js`: preferencias de usuario, clasificación horaria y comprobación de tolerancia.
 - `milp.js`, `milp-worker.js`, `worker.js`: MILP y ejecución aislada.
 - `state.js`, `calendar.js`, `views.js`, `app.js`: estado, calendario y tres vistas.
 - `index.html`, `styles.css`: estructura y estilo originales.
@@ -72,7 +73,7 @@ No se publica información personal de tutores. El JSON exportado contiene ident
 
 ## Pruebas
 
-Ejecutar `npm test`. Pruebas de regresión de ambos campus, cobertura, restricciones, fijaciones, descartes, tutores, reservas, persistencia y comparación MILP frente a enumeración exacta de un bloque. Véanse las mediciones en Chromium y los límites de certificación en VALIDACION-CIAC.md.
+Ejecutar `npm test`. Pruebas de regresión de ambos campus, cobertura, restricciones, fijaciones, descartes, tutores, reservas, persistencia y comparación MILP frente a enumeración exacta de un bloque. Véanse las mediciones previas en VALIDACION-CIAC.md y la revisión de distribución en [DISTRIBUCION-CIAC.md](DISTRIBUCION-CIAC.md).
 
 ## Publicación
 

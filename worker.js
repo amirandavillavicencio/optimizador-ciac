@@ -1,15 +1,15 @@
-import {solveLocalPlans,labelFrontier,frontier,solveAlternatives} from './engine.js';
+import {solveLocalPlans,labelFrontier,frontier,solveAlternatives,withOperational} from './engine.js';
 import {MILP_LIMITS} from './milp.js';
 self.onmessage=({data:input})=>{
   try{
     const r=solveLocalPlans(input.model,input.config,input.tutors,input.mode,input.locked,input.excluded);
     if(r.errors.length){self.postMessage({proposals:solveAlternatives(input.model,input.config,input.tutors,input.mode,input.locked,input.excluded)});return;}
     let plans=frontier(r.plans),trials=[];
-    self.postMessage({partial:true,proposals:labelFrontier(plans)});
+    self.postMessage({partial:true,proposals:withOperational(r.ctx,input.mode,plans,input.excluded)});
     let solver,done=false;
     const finish=reason=>{
       if(done)return;done=true;clearTimeout(timer);solver?.terminate();
-      const proposals=labelFrontier(plans);
+      const proposals=withOperational(r.ctx,input.mode,plans,input.excluded);
       for(const p of Object.values(proposals))p.search={method:'hybrid',reason,trials};
       self.postMessage({proposals});
     };

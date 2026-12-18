@@ -1,6 +1,6 @@
-# CIAC · Modelo matemático y computacional v4
+# CIAC · Modelo matemático y computacional v5
 
-Revisión de la rama `feature/motor-hibrido-ciac`, posterior a `d788c7b` (motor híbrido v3). **Evaluación prepublicación.** Los resultados y los criterios de bloqueo de la publicación figuran en [VALIDACION-CIAC.md](VALIDACION-CIAC.md). El [modelo anterior](https://github.com/amirandavillavicencio/optimizador-ciac/blob/d788c7be661aac01c3db8a6482c39a1ffdafb044/MODELO-CIAC.md) queda disponible como antecedente.
+Revisión de la rama `feature/motor-hibrido-ciac`, posterior a `d788c7b` (motor híbrido v3). La evaluación histórica previa a la distribución operativa figura en [VALIDACION-CIAC.md](VALIDACION-CIAC.md). El [modelo anterior](https://github.com/amirandavillavicencio/optimizador-ciac/blob/d788c7be661aac01c3db8a6482c39a1ffdafb044/MODELO-CIAC.md) queda disponible como antecedente.
 
 ## 1. Evidencia curricular
 
@@ -67,3 +67,7 @@ Desde la raíz, `npm test` ejecuta regresión, enumeración exacta pequeña, pru
 
 La interpretación comparativa, la decisión de publicación y el detalle de las pruebas se encuentran en [VALIDACION-CIAC.md](VALIDACION-CIAC.md).
 
+
+## 8. Preferencia operativa de distribución (v5)
+
+La cobertura y los objetivos académicos de las secciones anteriores permanecen sin cambios. La selección de distribución por franjas o presencia de tarde es una etapa posterior, configurable y no académica: no impone cuotas. Se comparan alternativas factibles con la referencia académica seleccionada por el usuario y se exige que la pérdida en cada índice semanal y diario, por servicio, no exceda su límite en puntos porcentuales. Por defecto el límite es cero; no se presupone una tolerancia positiva. La referencia y las alternativas conservan los recuentos por reserva y tipo de actividad. Las alternativas operativas pueden estar dominadas académicamente y se presentan fuera de la frontera. No se les atribuye certificado de optimalidad. Para formulación, pruebas y alcance de la publicación, véase [DISTRIBUCION-CIAC.md](DISTRIBUCION-CIAC.md).

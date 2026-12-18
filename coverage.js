@@ -3,7 +3,7 @@ import {SLOTS,BLOCKS,TYPES,slotParts,inScope,activeAreas,activeCourses,canonical
 import {hasBit,slotIndex,signatureWeights} from './trajectories.js';
 import {openSlots,allowedSlots,allowedPairs,bucketId,itemKey,requests,activityAllowed,tutorEligible,hasAcademicEvidence} from './constraints.js';
 export const SHARE=1/Math.sqrt(2);
-export const MODEL_VERSION=4;
+export const MODEL_VERSION=5;
 export const shareFor=model=>model.scenario?.share??SHARE;
 export const EPS=1e-7;
 export const objectiveSpec=(primary='weekly',floor=null)=>({primary,floor});

@@ -58,6 +58,7 @@ function persist() {
 }
 function normalizeWorkspace(workspace) {
   workspace.config = {...emptyConfig(), ...workspace.config};
+  workspace.config.distribution = {...emptyConfig().distribution,...workspace.config.distribution};
   workspace.config.counts = {...emptyConfig().counts, ...workspace.config.counts};
   workspace.proposals ||= {};
   workspace.staleModes ||= [];
@@ -154,6 +155,7 @@ function remember() {
 }
 function recomputeMetrics(plan) {
   Object.assign(plan, summarize(model,current.config,plan.items,plan.criterion),{quality:'manual',proof:null,search:null});
+  delete plan.operational;delete plan.distributionSearch;
   plan.errors = validatePlan(model,current.config,plan.items,team(),
     current.mode,excluded());
 }
@@ -167,7 +169,7 @@ function runSearch(input) {
       if(result){resolve(result);return;}
       try{resolve(local());}catch(e){reject(error||e);}
     };
-    const timer=setTimeout(()=>finish(partial),19000);
+    const timer=setTimeout(()=>finish(partial),27000);
     try{
       worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});
       worker.onmessage=({data})=>{
@@ -250,7 +252,7 @@ function downloadPlan() {
     campus:model.campus, period:model.period, sourceDate:model.date,
     config:current.config, mode:plan.mode, criterion:plan.criterion,
     modelVersion:plan.modelVersion, objectives:plan.objectives, quality:plan.quality, proof:plan.proof, search:plan.search,
-    metrics:plan.metrics, items:plan.items.map((item)=>({...item})),
+    operational:plan.operational, distributionSearch:plan.distributionSearch, metrics:plan.metrics, items:plan.items.map((item)=>({...item})),
     confirmed: Boolean(current.confirmed &&
       JSON.stringify(current.confirmed.items)===JSON.stringify(plan.items)),
   };
@@ -286,6 +288,7 @@ function restoreConfirmed() {
   if(errors.length)return notify('El horario confirmado ya no es factible: '+errors.join(' '),true);
   remember();
   current.config=clone(saved.config);
+  current.config.distribution={...emptyConfig().distribution,...current.config.distribution};
   current.mode=saved.mode;
   current.criterion=CRITERIA[saved.criterion]?saved.criterion:'manual';
   current.excluded[saved.mode]=[];
@@ -548,6 +551,10 @@ document.addEventListener('change',(event)=>{
       changedConfig();break;
     }
     case 'open-end': config.opening[d].end=Number(el.value);changedConfig();break;
+    case 'distribution-mode':config.distribution.mode=el.value;changedConfig();break;
+    case 'distribution-scope':config.distribution.scope=el.value;changedConfig();break;
+    case 'distribution-reference':config.distribution.reference=el.value;changedConfig();break;
+    case 'distribution-loss':config.distribution.maxLoss=el.value===''?0:Number(el.value);changedConfig();break;
     case 'count': config.counts[type]=el.value===''?0:Number(el.value);changedConfig();break;
     case 'blocker-day': {
       const day=Number(el.value);
