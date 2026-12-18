@@ -8,6 +8,7 @@ import {
   validatePlan, tutorEligible, tutorCanTake, tutorErrors,
 } from './constraints.js';
 import {CRITERIA, solveAlternatives, summarize, explain} from './engine.js';
+import {MODEL_VERSION} from './coverage.js';
 import {
   readState, writeState, workspaceFor, workspaceKey, teamFor, invalidateWorkspace,
   clone, newId,
@@ -67,6 +68,9 @@ function normalizeWorkspace(workspace) {
   workspace.pins ||= {academic: [], staffed: []};
   workspace.mode = workspace.mode === 'staffed' ? 'staffed' : 'academic';
   if (!CRITERIA[workspace.criterion]) workspace.criterion = 'balanced';
+  for(const mode of ['academic','staffed']){
+    if(Object.values(workspace.proposals[mode]||{}).some(p=>p.modelVersion!==MODEL_VERSION)&&!workspace.staleModes.includes(mode))workspace.staleModes.push(mode);
+  }
   workspace.dirty = workspace.staleModes.includes(workspace.mode);
 }
 function switchContext(campus, period) {
@@ -149,37 +153,31 @@ function remember() {
   if (history().length > 12) history().shift();
 }
 function recomputeMetrics(plan) {
-  Object.assign(plan, summarize(model,current.config,plan.items,plan.criterion));
+  Object.assign(plan, summarize(model,current.config,plan.items,plan.criterion),{quality:'manual',proof:null,search:null});
   plan.errors = validatePlan(model,current.config,plan.items,team(),
     current.mode,excluded());
 }
 function runSearch(input) {
-  if (!window.Worker) {
-    return Promise.resolve().then(() => solveAlternatives(input.model,
-      input.config,input.tutors,input.mode,input.locked,input.excluded));
-  }
-  return new Promise((resolve,reject) => {
-    let worker;
-    try {
-      worker = new Worker(new URL('./worker.js',import.meta.url),{type:'module'});
-    } catch {
-      resolve(solveAlternatives(input.model,input.config,input.tutors,
-        input.mode,input.locked,input.excluded));
-      return;
-    }
-    worker.onmessage = (event) => {
-      worker.terminate();
-      if (event.data.error) reject(new Error(event.data.error));
-      else resolve(event.data.proposals);
+  const local=()=>solveAlternatives(input.model,input.config,input.tutors,input.mode,input.locked,input.excluded);
+  if(!window.Worker)return Promise.resolve().then(local);
+  return new Promise((resolve,reject)=>{
+    let worker,partial,finished=false;
+    const finish=(result,error)=>{
+      if(finished)return;finished=true;clearTimeout(timer);worker?.terminate();
+      if(result){resolve(result);return;}
+      try{resolve(local());}catch(e){reject(error||e);}
     };
-    worker.onerror = () => {
-      worker.terminate();
-      try {
-        resolve(solveAlternatives(input.model,input.config,input.tutors,
-          input.mode,input.locked,input.excluded));
-      } catch (error) { reject(error); }
-    };
-    worker.postMessage(input);
+    const timer=setTimeout(()=>finish(partial),19000);
+    try{
+      worker=new Worker(new URL('./worker.js',import.meta.url),{type:'module'});
+      worker.onmessage=({data})=>{
+        if(data.partial){partial=data.proposals;notify('Planificación factible obtenida. Comparando soluciones…');return;}
+        if(data.error){finish(partial,new Error(data.error));return;}
+        finish(data.proposals);
+      };
+      worker.onerror=()=>finish(partial);
+      worker.postMessage(input);
+    }catch(error){finish(null,error);}
   });
 }
 async function generate({keepUndo = true, preserveExisting = false} = {}) {
@@ -209,8 +207,9 @@ async function generate({keepUndo = true, preserveExisting = false} = {}) {
     const issues = Object.values(result).flatMap((p) => p.errors || []);
     if (issues.length) throw new Error([...new Set(issues)].join(' '));
     if (keepUndo) remember();
-    workspace.proposals[mode] = preserveExisting && !workspace.dirty ?
-      {...result, ...workspace.proposals[mode]} : result;
+    const manual=preserveExisting&&!workspace.dirty?Object.values(workspace.proposals[mode]||{}).find(p=>p.quality==='manual'):null;
+    workspace.proposals[mode]=manual?{...result,manual:{...manual,criterion:'manual'}}:result;
+    if(!workspace.proposals[mode][workspace.criterion])workspace.criterion=manual?'manual':'balanced';
     workspace.staleModes = workspace.staleModes.filter((m) => m !== mode);
     workspace.dirty = workspace.staleModes.includes(workspace.mode);
     persist();
@@ -226,6 +225,7 @@ async function generate({keepUndo = true, preserveExisting = false} = {}) {
 function changeMode(mode) {
   if (ui.generating || mode === current.mode) return;
   current.mode = mode;
+  if(!current.proposals[mode]?.[current.criterion])current.criterion='balanced';
   current.dirty = current.staleModes.includes(mode);
   ui.compare = false;
   persist();
@@ -249,6 +249,7 @@ function downloadPlan() {
   const payload = {
     campus:model.campus, period:model.period, sourceDate:model.date,
     config:current.config, mode:plan.mode, criterion:plan.criterion,
+    modelVersion:plan.modelVersion, objectives:plan.objectives, quality:plan.quality, proof:plan.proof, search:plan.search,
     metrics:plan.metrics, items:plan.items.map((item)=>({...item})),
     confirmed: Boolean(current.confirmed &&
       JSON.stringify(current.confirmed.items)===JSON.stringify(plan.items)),
@@ -286,10 +287,10 @@ function restoreConfirmed() {
   remember();
   current.config=clone(saved.config);
   current.mode=saved.mode;
-  current.criterion=saved.criterion;
+  current.criterion=CRITERIA[saved.criterion]?saved.criterion:'manual';
   current.excluded[saved.mode]=[];
   current.pins[saved.mode]=saved.items.filter(x=>x['pinned']).map(clone);
-  const result={mode:saved.mode,criterion:saved.criterion,items:clone(saved.items),errors:[],
+  const result={mode:saved.mode,criterion:saved.criterion,items:clone(saved.items),errors:[],quality:'manual',
     ...summarize(model,current.config,saved.items,saved.criterion)};
   current.proposals[saved.mode]={[saved.criterion]:result};
   current.staleModes=['academic','staffed'].filter(m=>m!==saved.mode);
@@ -385,15 +386,16 @@ function openEvent(key) {
   if(!choices.some(([k])=>k===chosen)) choices.unshift([chosen,itemsTitle(item)]);
   editContext={key,item:clone(item),alternatives:explanation.alternatives};
   const detail=$('drawer');
-  const number=(v)=>v.toLocaleString('es-CL',{maximumFractionDigits:1});
+  const number=(v)=>Number(v).toLocaleString('es-CL',{maximumFractionDigits:2});
+  const signed=v=>(v>0?'+':'')+number(v);
   detail.innerHTML=`<form id="edit-form">
     <div class="dialog-head"><div><small>${TYPE_LABEL[item.type]}</small><h2>${esc(itemsTitle(item))}</h2></div>
     <button type="button" class="close" data-action="close-drawer" aria-label="Cerrar">×</button></div>
     <div class="dialog-body">
     <div class="detail-summary"><strong>${esc(slotLabel(item.slot))}</strong>
     <span>${successful.length} de ${rows.length} paralelos con aporte estructural</span>
-    <span class="caption">${direct} choques directos · ${uncertain} con posible choque complementario.</span>
-    <span class="caption">Aporte marginal al índice del plan: ${number(explanation.gain)} unidades ponderadas por cupo. Calculado al retirar este bloque, no representa personas.</span>
+    <span class="caption">${direct} choques directos · ${uncertain} con cobertura condicionada a información parcial.</span>
+    <span class="caption">Aporte marginal al retirar el bloque: semanal ${number(explanation.contribution.weekly)} · diario ${number(explanation.contribution.daily)} unidades ponderadas por cupo. No representa personas.</span>
     ${item.areas.length===2?`<span class="caption">Recurso compartido: factor 1/√2 por disciplina.${current.mode==='academic'?' Aún no se valida un tutor.':''}</span>`:''}
     </div>
     ${current.dirty?'<p class="caption warning">Este horario quedó desactualizado; puedes quitar una fijación y volver a calcular.</p>':''}
@@ -403,13 +405,12 @@ function openEvent(key) {
     <label class="check"><input id="edit-pin" type="checkbox"${chk(item['pinned'])}>Fijar para los próximos cálculos</label>
     <div><h3>Mejores alternativas factibles</h3><div class="detail-list">
     ${explanation.alternatives.length?explanation.alternatives.map((a,i)=>
-      `<div class="alternative"><div><strong>${esc(slotLabel(a.item.slot))} · ${esc(itemsTitle(a.item))}</strong><p>Aporte ${number(a.gain)} · Diferencia ${a.gain-explanation.gain>0?'+':''}${number(a.gain-explanation.gain)}</p></div>
+      `<div class="alternative"><div><strong>${esc(slotLabel(a.item.slot))} · ${esc(itemsTitle(a.item))}</strong><p>Variación semanal ${signed(a.delta.weekly)} · diaria ${signed(a.delta.daily)}</p></div>
       <button type="button" class="small" data-action="use-alternative" data-index="${i}">Mover</button></div>`).join(''):
       '<p class="empty-inline" style="padding:10px">No hay alternativas habilitadas para este bloque.</p>'}</div></div>
     <details><summary>Ver respaldo por paralelo (${rows.length})</summary>
     <div class="table-scroll"><table class="evidence-table"><thead><tr><th>Asignatura</th><th>Paralelo</th><th>Cupos</th><th>Situación</th></tr></thead><tbody>
-    ${rows.map(r=>`<tr><td>${esc(r.sigla)}</td><td>${esc(r.parallel)}</td><td>${r.cupo}</td><td>${statusLabel(r.status,r.factor)}
-    ${r.distance!==null?`<br><small>Distancia: ${r.distance} bloque(s)</small>`:''}</td></tr>`).join('')||'<tr><td colspan="4">Sin datos.</td></tr>'}</tbody></table></div></details>
+    ${rows.map(r=>`<tr><td>${esc(r.sigla)}</td><td>${esc(r.parallel)}</td><td>${r.cupo}</td><td>${statusLabel(r)}</td></tr>`).join('')||'<tr><td colspan="4">Sin datos.</td></tr>'}</tbody></table></div></details>
     <p class="caption">Los cupos corresponden a paralelos, pueden coincidir entre asignaturas. No hay datos personales de matrícula ni horario individual completo.</p>
     <p id="edit-error" class="warning" role="alert"></p></div>
     <div class="dialog-foot"><button type="button" class="danger" data-action="discard">Descartar</button>
@@ -438,6 +439,8 @@ function saveItem(item) {
     current.proposals[current.mode]={[current.criterion]:plan};
   }
   recomputeMetrics(plan);
+  current.criterion='manual';plan.criterion='manual';
+  current.proposals[current.mode]={manual:plan};
   persist();
   $('drawer').close();
   render();

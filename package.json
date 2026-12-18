@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test-engine.cjs"
+    "test": "node --test test-engine.cjs test-hybrid.cjs"
   }
 }

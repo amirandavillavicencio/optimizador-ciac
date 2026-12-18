@@ -1,3 +1,4 @@
+import {buildTrajectories, slotEvidence} from './trajectories.js';
 /** Academic records and the CIAC time grid; no individual enrollment data. */
 export const AREAS = ['Matemática', 'Física', 'Química', 'Programación'];
 export const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -87,50 +88,22 @@ export function parseAcademic(data, campus, period) {
   const groups = courses.flatMap((course) => course.parallels
     .filter((parallel) => parallel.hours.length && parallel.cupo > 0)
     .map((parallel) => ({...parallel, area: course.area})));
-  const components = new Map(courses.map((course) =>
-    [course.sigla, all.filter((entry) => entry.parent === course.sigla)]));
-  const opportunities = {};
-  const access = {};
+  const trajectories = buildTrajectories(data, campus, all, groups);
+  const opportunityModel = {trajectories, groups};
+  const opportunities = {}, access = {};
   for (const slot of SLOTS) {
-    const [day, block] = slotParts(slot);
-    const index = BLOCKS.indexOf(block);
-    opportunities[slot] = groups.map((group) => {
-      if (!group.days.includes(day)) return 'inactive';
-      if (group.busy.includes(slot)) return 'conflict';
-      const indices = group.busy.filter((s) => slotParts(s)[0] === day)
-        .map((s) => BLOCKS.indexOf(slotParts(s)[1]));
-      const near = indices.some((i) => Math.abs(i - index) === 1) ||
-        (indices.some((i) => i < index) && indices.some((i) => i > index));
-      const possibleConflict = components.get(group.sigla).some((course) =>
-        course.parallels.some((parallel) =>
-          !parallel.hours.length || parallel.busy.includes(slot)));
-      if (possibleConflict) return 'uncertain';
-      return near ? 'near' : 'possible';
-    });
-    access[slot] = groups.map((group, i) => {
-      const status = opportunities[slot][i];
-      if (!isOpportunity(status)) return {factor: 0, distance: null};
-      const indices = group.busy.filter((s) => slotParts(s)[0] === day)
-        .map((s) => BLOCKS.indexOf(slotParts(s)[1]));
-      const distance = Math.min(...indices.map((j) => Math.abs(j - index)));
-      let factor = 1;
-      for (const component of components.get(group.sigla)) {
-        const scheduled = component.parallels.filter((p) =>
-          p.hours.length && p.cupo > 0);
-        const total = scheduled.reduce((sum, p) => sum + p.cupo, 0);
-        const overlap = scheduled.filter((p) => p.busy.includes(slot))
-          .reduce((sum, p) => sum + p.cupo, 0);
-        if (total) factor *= 1 - overlap / total;
-      }
-      return {factor, distance};
-    });
+    access[slot] = groups.map((group,i)=>slotEvidence(opportunityModel,i,slot));
+    opportunities[slot] = access[slot].map((a,i)=>a.opportunity>0 ?
+      (a.quality==='verifiable'?'near':'uncertain') :
+      (groups[i].busy.includes(slot)?'conflict':a.quality==='indeterminate'?'indeterminate':
+        a.sameDay?'possible-no-presence':'inactive'));
   }
   const careers = [...new Set((data.planes_carreras || [])
     .filter((plan) => plan['sede'] === campus)
     .map((plan) => plan['nombre']).filter(Boolean))].sort();
   return {
     campus, period, date: data.metadata?.generatedAt?.iso || null,
-    all, courses, groups, opportunities, access, careers,
+    all, courses, groups, opportunities, access, careers, trajectories,
     excluded: courses.flatMap((c) => c.parallels.filter((p) =>
       !p.hours.length || !p.cupo).map((p) => ({
       sigla: c.sigla, parallel: p.parallel,

@@ -14,7 +14,8 @@ export function activityChoices(model, config) {
 }
 const typeName = (type) => type === 'both' ? 'Ambas actividades' : TYPE_LABEL[type];
 const number = (val) => Number(val || 0).toLocaleString('es-CL', {maximumFractionDigits: 1});
-const pct = (val) => `${number(val)} %`;
+const pct = (val) => val==null?'—':`${number(val)} %`;
+const qualityLabel=p=>p?.quality==='certified'?'Óptimo certificado para el subproblema de firmas modeladas':p?.quality==='milp-feasible'?'Solución MILP factible, sin certificado global':p?.quality==='manual'?'Edición manual, fuera de la frontera calculada':p?.modelVersion?'Solución local factible, aproximada':'Modelo anterior; recalcular';
 const slotsCount = (config) => openSlots(config).length;
 const labels = (model, config) => activeCourses(model)
   .map((c) => [c.sigla, `${c.sigla} · ${c.name}`]);
@@ -107,22 +108,26 @@ function shareLine(items, type) {
   return [...counts].map(([key, count]) =>
     `<span><strong>${esc(key)}</strong> ${count}</span>`).join('');
 }
+function distinctEntries(plans,current){
+  const entries=Object.entries(plans).sort(([a],[b])=>Number(b===current)-Number(a===current));
+  return entries.filter(([k,p],i)=>k==='manual'||!p.objectives||!entries.slice(0,i).some(([other,q])=>other!=='manual'&&q.objectives&&q.items.length===p.items.length&&Math.abs(q.objectives.weekly-p.objectives.weekly)<1e-7&&Math.abs(q.objectives.daily-p.objectives.daily)<1e-7));
+}
 function compareView(plans, current) {
   return `<div class="panel comparison"><div class="panel-header">
-    <h2>Comparar criterios</h2><button class="small" data-action="compare">Cerrar</button></div>
+    <h2>Comparar soluciones de Pareto</h2><button class="small" data-action="compare">Cerrar</button></div>
     <div class="table-scroll"><table class="comparison-table"><thead><tr>
     <th>Criterio</th><th>Consultorías</th><th>Refuerzos</th><th>Índice semanal C / R</th>
-    <th>Índice diario C / R</th><th></th></tr></thead><tbody>
-    ${Object.entries(plans).map(([key,p]) => {
+    <th>Índice diario C / R</th><th>Objetivos W / D</th><th></th></tr></thead><tbody>
+    ${distinctEntries(plans,current).map(([key,p]) => {
       if (!p.metrics) return '';
       const c = p.metrics.consult, r = p.metrics.reinforce;
       return `<tr class="${key === current ? 'selected-row' : ''}">
-      <td><strong>${CRITERIA[key].label}</strong></td><td>${c.assigned}/${c.requested}</td>
+      <td><strong>${esc(CRITERIA[key]?.label||key)}</strong><br><small>${esc(qualityLabel(p))}</small></td><td>${c.assigned}/${c.requested}</td>
       <td>${r.assigned}/${r.requested}</td><td>${c.requested ? pct(c.weeklyIndex) : '—'} / ${r.requested ? pct(r.weeklyIndex) : '—'}</td>
       <td>${c.requested ? pct(c.dailyIndex) : '—'} / ${r.requested ? pct(r.dailyIndex) : '—'}</td>
-      <td><button class="small" data-action="criterion" data-value="${key}"${dis(key === current)}>${key === current ? 'Actual' : 'Ver horario'}</button></td></tr>`;
+      <td>${p.objectives?number(p.objectives.weekly)+' / '+number(p.objectives.daily):'—'}</td><td><button class="small" data-action="criterion" data-value="${key}"${dis(key === current)}>${key === current ? 'Actual' : 'Ver horario'}</button></td></tr>`;
     }).join('')}</tbody></table></div><div class="panel-body caption">
-    C: consultorías. R: reforzamientos. Los índices ponderan cupos de paralelos, colisiones y cercanía. No representan estudiantes ni probabilidades reales de asistencia.
+    C: consultorías. R: reforzamientos. Se comparan alcance semanal y diario sin suma ponderada; cada alternativa calculada (excepto edición manual) es no dominada entre las soluciones encontradas (no necesariamente toda la frontera). Cupos y firmas no representan estudiantes ni probabilidades.
     </div></div>`;
 }
 export function scheduleView(model, workspace, team, ui) {
@@ -158,7 +163,7 @@ export function scheduleView(model, workspace, team, ui) {
           ${[['academic','Académica'],['staffed','Con tutores']].map(([mode,label]) =>
             `<button data-action="mode" data-value="${mode}" aria-pressed="${mode === workspace.mode}">${label}</button>`).join('')}</div>
           <select aria-label="Criterio de recomendación" data-change="criterion">
-          ${options(Object.entries(CRITERIA).map(([key,c])=>[key,c.label]),workspace.criterion)}</select>
+          ${options(Object.entries(CRITERIA).filter(([key])=>distinctEntries(proposals,workspace.criterion).some(([k])=>k===key)||!Object.keys(proposals).length&&['balanced','weekly','daily'].includes(key)).map(([key,c])=>[key,c.label]),workspace.criterion)}</select>
           <button class="small" data-action="compare"${dis(!ready)}>Comparar</button>
         </div>
         <div class="toolbar">
@@ -175,6 +180,7 @@ export function scheduleView(model, workspace, team, ui) {
       ${items.some((x) => x['pinned']) ? '<span>⌑ Fijado</span>' : ''}
       </div>
     </section>
+    ${plan ? `<p class="status-line">${esc(qualityLabel(plan))}${plan.search?.reason?' · '+esc(plan.search.reason):''}</p>` : ''}
     ${!plan ? '<p class="status-line">Genera propuestas con los parámetros definidos en Planificación.</p>' : ''}
     ${plan && workspace.dirty ? '<p class="status-line warning">La configuración o los tutores cambiaron. El horario anterior se conserva para revisión; recalcula antes de confirmar.</p>' : ''}
     ${ready && !workspace.dirty && pending ? '<p class="status-line warning">Quedaron bloques pendientes con las restricciones y la búsqueda actual. No se presume que sea imposible otra solución.</p>' : ''}
@@ -192,7 +198,7 @@ export function analysisView(model, config, ui, plan) {
   const counters = {};
   for (const [slot, statuses] of Object.entries(model.opportunities)) {
     counters[slot] = model.groups.filter((g, i) => poolSet.has(g.id) &&
-      isOpportunity(statuses[i]) && model.access[slot][i].factor > 0).length;
+      isOpportunity(statuses[i]) && model.access[slot][i].opportunity > 0).length;
   }
   const max = Math.max(1, ...Object.values(counters));
   const relevant = activeCourses(model).filter((c) => area === 'all' || c.area === area);
@@ -202,7 +208,7 @@ export function analysisView(model, config, ui, plan) {
     <label class="field">Asignatura<select data-change="analysis-subject">
     ${options([['all','Todas'],...relevant.map((c)=>[c.sigla,c.sigla])],subject)}</select></label>
     <div style="flex:1"></div><span class="caption">${pool.length} paralelos base · Cupos asociados: ${number(pool.reduce((s,p)=>s+p.cupo,0))}</span>
-    </div><p class="caption">Paralelos con actividad ese día y oportunidad estructural en cada franja. Selecciona un bloque para revisar sus horarios.</p>
+    </div><p class="caption">Paralelos con al menos una firma de oportunidad modelada. La información parcial condiciona los resultados. Selecciona un bloque para revisar la evidencia.</p>
     <div class="calendar-scroll"><div class="analysis-grid"><div class="heat-head">Bloque</div>
     ${DAYS.map((d)=>`<div class="heat-head">${d}</div>`).join('')}
     ${BLOCKS.map((b)=>`<div class="heat-head">${blockLabel(b)}</div>${DAYS.map((_,day)=>{
@@ -210,32 +216,39 @@ export function analysisView(model, config, ui, plan) {
       return `<button class="heat level-${level}" data-action="analysis-slot" data-slot="${slot}" data-selected="${slot===selectedSlot}" aria-label="${esc(slotLabel(slot))}: ${count} paralelos">${count}</button>`;
     }).join('')}`).join('')}</div></div>
     ${selectedSlot ? analysisSlotRows(model,poolSet,selectedSlot) : ''}
-    ${plan?.metrics ? `<div class="rule"><h3>Índices de la propuesta</h3>
-    <div class="table-scroll"><table class="comparison-table"><thead><tr><th>Recurso</th><th>Paralelos con oportunidad</th><th>Índice semanal</th><th>Índice diario</th><th>Base: cupos asociados</th></tr></thead><tbody>
-    ${TYPES.map((t) => {
-      const m=plan.metrics[t];return `<tr><td>${TYPE_LABEL[t]}</td><td>${m.reached}/${m.totalGroups}</td><td>${m.requested?pct(m.weeklyIndex):'—'}</td><td>${m.requested?pct(m.dailyIndex):'—'}</td><td>${number(m.associatedCupos)}</td></tr>`;
-    }).join('')}</tbody></table></div>
-    <p class="caption">El denominador del índice es la suma de cupos de los paralelos del foco habilitado. No hay inscripciones individuales. La fórmula es un índice estructural con supuestos de independencia, cercanía y recurso compartido, no una probabilidad de asistencia.</p></div>` : ''}
+    <div class="rule"><h3>Integridad curricular</h3>
+      <p class="caption">Paralelos: ${model.trajectories.summary.verifiable} verificables en el alcance curricular registrado · ${model.trajectories.summary.partial} parciales · ${model.trajectories.summary.indeterminate} indeterminados. Firmas modeladas: ${number(model.trajectories.summary.signatureCount)}. No acredita cargas individuales completas.</p>
+      <p class="caption">Presencia potencial: ventana entre clases o franja adyacente, sin conflicto observado. Tener clase ese día, por sí solo, no acredita presencia en esta franja. La distancia temporal es descriptiva.</p></div>
+    ${plan?.metrics && plan.modelVersion===3 ? `<div class="rule"><h3>Índices de la propuesta</h3>
+    <div class="table-scroll"><table class="comparison-table"><thead><tr><th>Recurso</th><th>Alcance semanal ajustado</th><th>Oportunidad diaria ajustada</th><th>Semanal mín / media / máx</th><th>Diaria mín / media / máx</th><th>Diaria por días académicos</th><th>Cupos modelados / asociados</th></tr></thead><tbody>
+    ${TYPES.map(t=>{const m=plan.metrics[t];return `<tr><td>${TYPE_LABEL[t]}</td>
+       <td>${m.requested?pct(m.weeklyIndex):'—'}</td><td>${m.requested?pct(m.dailyIndex):'—'}</td>
+       <td>${m.requested?[m.weeklyMin,m.weeklyMean,m.weeklyMax].map(pct).join(' / '):'—'}</td>
+       <td>${m.requested?[m.dailyMin,m.dailyMean,m.dailyMax].map(pct).join(' / '):'—'}</td>
+       <td>${m.requested?pct(m.academicDayIndex):'—'}</td>
+       <td>${number(m.associatedCupos)} / ${number(m.allCupos??m.associatedCupos)}</td></tr>
+       <tr><td colspan="7"><small>Verificables: ${number(m.verifiableCupos)} cupos · Parciales: ${number(m.partialCupos)} · Indeterminados: ${number(m.unknownCupos)} · Contextos sin resolver: ${number(m.unresolvedContexts)} · Días de funcionamiento: ${m.openDays??'—'} · Base con días académicos observados: ${number(m.academicDayCupos)} cupos</small></td></tr>`;}).join('')}
+    </tbody></table></div>
+    <p class="caption">Los índices ajustados aplican 1/√2 solo a consultorías combinadas. La cobertura mínima, media y máxima se calcula sobre firmas modeladas, no sobre estudiantes. El diario principal divide por los días abiertos del CIAC; el complementario divide por los días abiertos con actividad observada de cada firma. La ausencia de información no es disponibilidad confirmada.</p></div>` : ''}
     <div class="rule"><h3>Fuente académica</h3><p class="caption">Fecha de generación del archivo: ${esc(model.date || 'No informada')}. No confirma la publicación oficial ni la vigencia de cada paralelo. Los bloques CIAC agrupan pares de bloques académicos; almuerzo es una franja independiente.</p>
     ${model.excluded.length ? `<p class="caption">Excluidos por información insuficiente: ${model.excluded.map((x)=>esc(`${x.sigla} / ${x.parallel} (${x.reason})`)).join('; ')}.</p>` : ''}
     ${model.invalidHours ? `<p class="caption">${model.invalidHours} filas horarias con formato no reconocido.</p>` : ''}</div>`;
 }
 function analysisSlotRows(model, poolSet, slot) {
-  const rows = model.groups.flatMap((g,i)=>poolSet.has(g.id) &&
-    model.opportunities[slot][i] !== 'inactive' ? [{
-      ...g, status:model.opportunities[slot][i], factor:model.access[slot][i].factor,
-    }] : []);
-  return `<div><h3>${esc(slotLabel(slot))} · ${rows.length} paralelos con actividad</h3>
+  const rows=model.groups.flatMap((g,i)=>poolSet.has(g.id)?[{...g,...model.access[slot][i],status:model.opportunities[slot][i],
+    record:model.trajectories.records[i]}]:[]);
+  return `<div><h3>${esc(slotLabel(slot))} · ${rows.length} paralelos</h3>
     <div class="table-scroll"><table class="evidence-table"><thead><tr><th>Asignatura</th><th>Paralelo</th><th>Cupos</th><th>Situación</th></tr></thead><tbody>
-    ${rows.map((p)=>`<tr><td>${esc(p.sigla)}</td><td>${esc(p.parallel)}</td><td>${number(p.cupo)}</td>
-    <td>${statusLabel(p.status,p.factor)}</td></tr>`).join('') || '<tr><td colspan="4">Sin actividad registrada.</td></tr>'}</tbody></table></div></div>`;
+    ${rows.map(p=>`<tr><td>${esc(p.sigla)}</td><td>${esc(p.parallel)}</td><td>${number(p.cupo)}</td>
+    <td>${statusLabel(p)}<details><summary>Contextos y limitaciones</summary>${p.record.contexts.flatMap(c=>c.contexts).map(c=>`<p><small>${esc(c.label)} · ${c.quality==='verifiable'?'Verificable':'Parcial'}${c.missing.length?' · Faltantes: '+esc(c.missing.join(', ')):''}${c.discrepancies.length?' · Discrepancias: '+esc(c.discrepancies.join(', ')):''}${c.omitted.length?' · Omitidos por cómputo: '+esc(c.omitted.join(', ')):''}</small></p>`).join('')}${p.record.unresolved.map(c=>`<p><small>${esc(c.label)}: ${esc(c.reason)}</small></p>`).join('')}</details></td></tr>`).join('')||'<tr><td colspan="4">Sin datos.</td></tr>'}</tbody></table></div></div>`;
 }
-export function statusLabel(status, factor) {
-  if (status === 'conflict') return 'Choque directo';
-  if (factor === 0) return 'Choques complementarios modelados';
-  if (status === 'uncertain') return 'Posible choque complementario';
-  if (status === 'near') return 'Franja cercana a clase';
-  return 'Sin choque directo registrado';
+export function statusLabel(a) {
+  if(!a||a.quality==='indeterminate')return 'Indeterminado: información insuficiente.';
+  const state=a.quality==='verifiable'?'Verificable en el alcance registrado':'Parcial: no confirma disponibilidad';
+  const availability=a.observedFree===null?'Disponibilidad indeterminada':a.observedFree>0?'Sin choque en al menos un horario observado':'Conflicto en todos los horarios observados';
+  const presence=[a.between?'Ventana entre clases':null,a.adjacent?'Franja adyacente':null,a.sameDay&&!a.between&&!a.adjacent?(a.status==='conflict'?'Clase registrada en la franja (choque)':'Clase ese día, sin evidencia en la franja'):null].filter(Boolean).join(' / ')||'Sin evidencia de presencia';
+  const time=[a.before!=null?'Anterior: '+number(a.before)+' min':null,a.after!=null?'Posterior: '+number(a.after)+' min':null].filter(Boolean).join(' · ');
+  return `<span>${state}. ${a.opportunity>0?'Oportunidad estructural modelada':a.status==='conflict'?'Choque directo registrado':'Sin oportunidad modelada'}.</span><br><small>${availability} · ${presence}${time?' · Distancia mínima entre franjas conocidas: '+time:''}</small>`;
 }
 export function tutorView(model, team, plan) {
   return `<div class="page-header"><div><h1>Tutores</h1>

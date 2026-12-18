@@ -1,438 +1,219 @@
-/**
- * Weekly structural opportunity index. This is a heuristic on parallel
- * capacities, not an attendance probability or an estimate of unique people.
- */
-import {
-  TYPES, activeAreas, activeCourses, canonicalAreas, slotParts,
-  inScope, isOpportunity, evidence,
-} from './data-model.js';
-import {
-  allowedSlots, allowedPairs, bucketId, itemKey, requests, configErrors,
-  tutorEligible, tutorCanTake, validatePlan, hasAcademicEvidence,
-} from './constraints.js';
-
-export const CRITERIA = {
-  balanced: {label: 'Equilibrada', lambda: 0.5},
-  weekly: {label: 'Alcance semanal', lambda: 1},
-  daily: {label: 'Oportunidad diaria', lambda: 0},
-};
-const EPSILON = 1e-8;
-const areaChoices = (model, config) => [
-  ...activeAreas(model).map((area) => [area]),
-  ...allowedPairs(model, config).map((pair) => pair.split('|')),
-];
-
-/** The 1/sqrt(2) factor is a modeling choice, not measured tutor capacity. */
-export function accessValue(model, item, index) {
-  const group = model.groups[index];
-  if (!inScope(group, item)) return 0;
-  const input = model.access[item.slot]?.[index];
-  if (!input?.distance) return 0;
-  const share = item.type === 'consult' ? 1 / Math.sqrt(item.areas.length) : 1;
-  return input.factor / input.distance * share;
-}
-function prepare(model, config, tutors, excluded = []) {
-  const buckets = requests(config);
-  const excludedSet = new Set(excluded);
-  const byKey = new Map();
-  const n = model.groups.length;
-  function wrap(item) {
-    const key = itemKey(item);
-    if (byKey.has(key)) return byKey.get(key);
-    const day = slotParts(item.slot)[0];
-    const offset = item.type === 'consult' ? 0 : n;
-    const entries = model.groups.flatMap((g, i) => {
-      const a = accessValue(model, item, i);
-      return a > EPSILON ? [{
-        i: offset + i, d: (offset + i) * 5 + day, a,
-        cupo: g.cupo, dailyWeight: g.cupo / g.days.length,
-      }] : [];
-    });
-    const candidate = {
-      item, key, entries,
-      tutors: tutors.filter((t) => tutorEligible(t, item)),
-    };
-    byKey.set(key, candidate);
-    return candidate;
+/** Two-objective maximum weighted coverage; no attendance probabilities. */
+import {slotParts,TYPES,evidence} from './data-model.js';
+import {itemKey,bucketId,configErrors,validatePlan,tutorCanTake} from './constraints.js';
+import {prepare,evaluate,accessValue,EPS,MODEL_VERSION,objectiveSpec} from './coverage.js';
+export {accessValue,prepare};
+export const CRITERIA=Object.freeze({
+  balanced:{label:'Punto representativo de Pareto'},weekly:{label:'Alcance semanal'},daily:{label:'Oportunidad diaria'},
+  'pareto-1':{label:'Alternativa Pareto 1'},'pareto-2':{label:'Alternativa Pareto 2'},manual:{label:'Edición manual'},
+});
+export const LOCAL_LIMITS=Object.freeze({iterations:8,unitVisits:25000000});
+const lex=(a,b)=>a-b;
+function compare(a,b,spec){
+  if(!b)return 1;
+  if(a.count!==b.count)return a.count-b.count;
+  if(spec.floor!==null){
+    const fa=a.weekly>=spec.floor-EPS,fb=b.weekly>=spec.floor-EPS;
+    if(fa!==fb)return fa?1:-1;
+    if(!fa&&Math.abs(a.weekly-b.weekly)>EPS)return a.weekly-b.weekly;
   }
-  const groups = new Map();
-  for (const bucket of buckets) {
-    let activities;
-    if (bucket.type === 'consult') {
-      const reserved = config.profiles.find((p) => p.id === bucket.profile);
-      activities = (reserved ? [reserved.areas] : areaChoices(model, config))
-        .map((areas) => ({areas: canonicalAreas(areas)}));
-    } else {
-      const reserved = (config.reinforceProfiles || [])
-        .find((p) => p.id === bucket.profile);
-      activities = activeCourses(model)
-        .filter((c) => reserved ? c.sigla === reserved.subject :
-          (!config.subjects.length || config.subjects.includes(c.sigla)))
-        .map((c) => ({subject: c.sigla, areas: [c.area]}));
-    }
-    const candidates = allowedSlots(config, bucket.type).flatMap((slot) =>
-      activities.map((activity) => ({
-        ...activity, type: bucket.type, slot, profile: bucket.profile,
-        tutor: null, pinned: false,
-      }))).filter((item) => !excludedSet.has(itemKey(item)) &&
-        hasAcademicEvidence(model, item)).map(wrap)
-      .filter((candidate) => candidate.entries.length &&
-        (candidate.item.type !== 'consult' ||
-          candidate.item.areas.every((area) => evidence(model, candidate.item)
-            .some((p) => p.area === area && accessValue(model,
-              candidate.item, p.index) > EPSILON))));
-    groups.set(bucket.id, candidates);
-  }
-  const flexibility = new Map(tutors.map((t) => [t.id,
-    [...groups.values()].flat().filter((c) =>
-      c.tutors.some((x) => x.id === t.id)).length]));
-  return {
-    model, config, tutors, buckets, groups, wrap, n, flexibility,
-    quota: new Map(buckets.map((bucket) => [bucket.id, bucket.qty])),
-  };
+  const p=spec.primary,q=p==='weekly'?'daily':'weekly';
+  return Math.abs(a[p]-b[p])>EPS?a[p]-b[p]:
+    Math.abs(a[q]-b[q])>EPS?a[q]-b[q]:0;
 }
-function emptySearch(ctx) {
-  return {
-    items: [], remainingWeek: new Float64Array(ctx.n * 2).fill(1),
-    remainingDay: new Float64Array(ctx.n * 10).fill(1),
-    occupied: new Set(), counts: new Map(), score: 0,
-  };
+function empty(ctx){return {items:[],count:0,weekly:0,daily:0,covered:new Uint8Array(ctx.units.length),occupied:new Set(),counts:new Map()};}
+function marginal(ctx,state,c,budget){
+  let weekly=0,daily=0;
+  if(budget)budget.visits+=c.units.length;
+  for(const i of c.units)if(!state.covered[i]){weekly+=ctx.weightsW[i];daily+=ctx.weightsD[i];}
+  return {weekly,daily};
 }
-function marginal(state, candidate, lambda) {
-  let gain = 0;
-  for (const entry of candidate.entries) {
-    gain += entry.a * (
-      lambda * state.remainingWeek[entry.i] * entry.cupo +
-      (1 - lambda) * state.remainingDay[entry.d] * entry.dailyWeight);
-  }
-  return gain;
+function place(ctx,state,item){
+  const c=ctx.byKey.get(itemKey(item));
+  if(!c)throw new Error('Actividad no incluida en el dominio.');
+  const g=marginal(ctx,state,c);state.weekly+=g.weekly;state.daily+=g.daily;
+  for(const u of c.units)state.covered[u]=1;
+  state.items.push({...item});state.count++;state.occupied.add(item.type+':'+item.slot);
+  const b=bucketId(item);state.counts.set(b,(state.counts.get(b)||0)+1);return state;
 }
-function place(ctx, state, item, lambda) {
-  const candidate = ctx.wrap(item);
-  state.score += marginal(state, candidate, lambda);
-  for (const e of candidate.entries) {
-    state.remainingWeek[e.i] *= 1 - e.a;
-    state.remainingDay[e.d] *= 1 - e.a;
-  }
-  state.items.push({...item});
-  state.occupied.add(`${item.type}:${item.slot}`);
-  const bucket = bucketId(item);
-  state.counts.set(bucket, (state.counts.get(bucket) || 0) + 1);
-  return state;
-}
-function build(ctx, items, lambda) {
-  const state = emptySearch(ctx);
-  for (const item of items) place(ctx, state, item, lambda);
-  return state;
-}
-function canPlace(ctx, state, candidate) {
-  const item = candidate.item;
-  const id = bucketId(item);
-  return !state.occupied.has(`${item.type}:${item.slot}`) &&
-    (state.counts.get(id) || 0) < (ctx.quota.get(id) || 0);
-}
-function chooseTutor(ctx, state, candidate, mode, preferred = null) {
-  if (mode === 'academic') return null;
-  const eligible = candidate.tutors.filter((t) =>
-    tutorCanTake(t, candidate.item, state.items));
-  if (!eligible.length) return undefined;
-  eligible.sort((a, b) => {
-    if (a.id === preferred) return -1;
-    if (b.id === preferred) return 1;
-    const load = (t) => state.items.filter((item) => item.tutor === t.id).length;
-    return (ctx.flexibility.get(a.id) - ctx.flexibility.get(b.id)) ||
-      (load(a) - load(b)) || a.id.localeCompare(b.id);
-  });
+function build(ctx,items){const s=empty(ctx);for(const item of items)place(ctx,s,item);return s;}
+function eligible(ctx,state,c){return !state.occupied.has(c.item.type+':'+c.item.slot)&&(state.counts.get(bucketId(c.item))||0)<(ctx.quota.get(bucketId(c.item))||0);}
+function chooseTutor(ctx,s,c,mode,preferred=null){
+  if(mode==='academic')return null;
+  const eligible=c.tutors.filter(t=>tutorCanTake(t,c.item,s.items));
+  if(!eligible.length)return undefined;
+  eligible.sort((a,b)=>Number(b.id===preferred)-Number(a.id===preferred)||
+    ctx.flexibility.get(a.id)-ctx.flexibility.get(b.id)||
+    s.items.filter(x=>x.tutor===a.id).length-s.items.filter(x=>x.tutor===b.id).length||
+    a.id.localeCompare(b.id));
   return eligible[0].id;
 }
-function betterOption(a, b) {
-  if (!b) return true;
-  if (Math.abs(a.gain - b.gain) > EPSILON) return a.gain > b.gain;
-  // On equal marginal value, avoid gratuitous combinations.
-  const size = (x) => x.item.areas?.length || 1;
-  return size(a) < size(b) ||
-    (size(a) === size(b) && itemKey(a.item) < itemKey(b.item));
-}
-function bestAddition(ctx, state, mode, lambda, bucketIds = null,
-    preferredTutor = null, skip = null) {
-  let best = null;
-  for (const bucket of ctx.buckets) {
-    if (bucketIds && !bucketIds.includes(bucket.id)) continue;
-    if ((state.counts.get(bucket.id) || 0) >= bucket.qty) continue;
-    for (const candidate of ctx.groups.get(bucket.id)) {
-      if (candidate.key === skip || !canPlace(ctx, state, candidate)) continue;
-      const gain = marginal(state, candidate, lambda);
-      if (best && gain < best.gain - EPSILON) continue;
-      const tutor = chooseTutor(ctx, state, candidate, mode, preferredTutor);
-      if (tutor === undefined) continue;
-      const option = {item: {...candidate.item, tutor}, gain};
-      if (betterOption(option, best)) best = option;
+function bestAdd(ctx,s,mode,spec,budget,bucketIds=null,skip=null,preferred=null){
+  let best=null;
+  for(const bucket of ctx.buckets){
+    if(bucketIds&&!bucketIds.includes(bucket.id))continue;
+    if((s.counts.get(bucket.id)||0)>=bucket.qty)continue;
+    for(const c of ctx.groups.get(bucket.id)){
+      if(c.key===skip||!eligible(ctx,s,c))continue;
+      const tutor=chooseTutor(ctx,s,c,mode,preferred);if(tutor===undefined)continue;
+      const g=marginal(ctx,s,c,budget);
+      const v={count:s.count+1,weekly:s.weekly+g.weekly,daily:s.daily+g.daily,item:{...c.item,tutor}};
+      const cmp=compare(v,best,spec);
+      if(cmp>EPS||(!cmp&&best&&(v.item.areas.length<best.item.areas.length||
+        (v.item.areas.length===best.item.areas.length&&c.key<itemKey(best.item)))))best=v;
     }
   }
   return best;
 }
-function construct(ctx, mode, lambda, locked, order) {
-  const state = build(ctx, locked, lambda);
-  while (true) {
-    let addition;
-    if (order === 'interleaved') {
-      addition = bestAddition(ctx, state, mode, lambda);
-    } else {
-      for (const type of order) {
-        const pending = ctx.buckets.filter((b) => b.type === type);
-        const reserved = pending.filter((b) => b.profile).map((b) => b.id);
-        addition = bestAddition(ctx, state, mode, lambda, reserved) ||
-          bestAddition(ctx, state, mode, lambda, [type]);
-        if (addition) break;
+function construct(ctx,mode,spec,locked,order,budget){
+  const s=build(ctx,locked);
+  for(;;){
+    let v=null;
+    if(order==='interleaved')v=bestAdd(ctx,s,mode,spec,budget);
+    else for(const type of order){
+      const ids=ctx.buckets.filter(b=>b.type===type);
+      v=bestAdd(ctx,s,mode,spec,budget,ids.filter(b=>b.profile).map(b=>b.id))||
+        bestAdd(ctx,s,mode,spec,budget,[type]);
+      if(v)break;
+    }
+    if(!v)return s;place(ctx,s,v.item);
+  }
+}
+function improve(ctx,state,mode,spec,budget){
+  for(let step=0;step<LOCAL_LIMITS.iterations&&budget.visits<LOCAL_LIMITS.unitVisits;step++){
+    let best=state;
+    // Relocate/replace one existing activity and repair pending resources.
+    for(let i=0;i<state.items.length&&budget.visits<LOCAL_LIMITS.unitVisits;i++){
+      const old=state.items[i];if(old.pinned)continue;
+      const rem=state.items.filter((_,j)=>j!==i),r=build(ctx,rem);
+      const v=bestAdd(ctx,r,mode,spec,budget,[bucketId(old)],null,old.tutor);
+      if(v&&compare(v,best,spec)>EPS)best=place(ctx,build(ctx,rem),v.item);
+      if(state.count<ctx.buckets.reduce((n,b)=>n+b.qty,0)){
+        // Try alternate tutor assignment, plus another activity.
+        const c=ctx.byKey.get(itemKey(old));
+        const options=[];
+        if(v)options.push(v.item);
+        const other=bestAdd(ctx,r,mode,spec,budget,[bucketId(old)],itemKey(old));if(other)options.push(other.item);
+        if(mode==='staffed')for(const t of c.tutors)if(t.id!==old.tutor&&tutorCanTake(t,old,rem))options.push({...old,tutor:t.id});
+        for(const option of options){
+          const n=place(ctx,build(ctx,rem),option),add=bestAdd(ctx,n,mode,spec,budget);
+          if(add){place(ctx,n,add.item);if(compare(n,best,spec)>EPS)best=n;}
+        }
       }
     }
-    if (!addition) return state;
-    place(ctx, state, addition.item, lambda);
-  }
-}
-function betterState(a, b) {
-  return a.items.length > b.items.length ||
-    (a.items.length === b.items.length && a.score > b.score + EPSILON);
-}
-/** Search the relocate/substitute neighborhood on the complete week. */
-function improveSingle(ctx, state, mode, lambda) {
-  let best = state;
-  state.items.forEach((item, index) => {
-    if (item['pinned']) return;
-    const reduced = build(ctx, state.items.filter((_, j) => j !== index), lambda);
-    const option = bestAddition(ctx, reduced, mode, lambda, [bucketId(item)],
-      item.tutor);
-    if (!option) return;
-    const score = reduced.score + option.gain;
-    if (score <= best.score + EPSILON) return;
-    best = place(ctx, reduced, option.item, lambda);
-  });
-  return best;
-}
-function improveSwap(ctx, state, mode, lambda) {
-  let best = state;
-  for (let i = 0; i < state.items.length; i++) {
-    const a = state.items[i];
-    if (a['pinned']) continue;
-    for (let j = i + 1; j < state.items.length; j++) {
-      const b = state.items[j];
-      if (b['pinned'] || a.slot === b.slot) continue;
-      const aKey = itemKey({...a, slot: b.slot});
-      const bKey = itemKey({...b, slot: a.slot});
-      const ca = ctx.groups.get(bucketId(a))?.find((c) => c.key === aKey);
-      const cb = ctx.groups.get(bucketId(b))?.find((c) => c.key === bKey);
-      if (!ca || !cb) continue;
-      const remaining = state.items.filter((_, k) => k !== i && k !== j);
-      for (const order of [[ca, cb], [cb, ca]]) {
-        const next = build(ctx, remaining, lambda);
-        let ok = true;
-        for (const candidate of order) {
-          if (!canPlace(ctx, next, candidate)) {
-            ok = false;
-            break;
+    if(best===state){
+      // Swap time slots (including cross-type swaps) while honoring original bucket and tutor constraints.
+      for(let i=0;i<state.items.length&&budget.visits<LOCAL_LIMITS.unitVisits;i++)for(let j=i+1;j<state.items.length;j++){
+        const a=state.items[i],b=state.items[j];if(a.pinned||b.pinned||a.slot===b.slot)continue;
+        const ca=ctx.byKey.get(itemKey({...a,slot:b.slot})),cb=ctx.byKey.get(itemKey({...b,slot:a.slot}));
+        if(!ca||!cb)continue;
+        const rest=state.items.filter((_,k)=>k!==i&&k!==j);
+        for(const order of [[ca,cb],[cb,ca]]){
+          const n=build(ctx,rest);let ok=true;
+          for(const c of order){
+            if(!eligible(ctx,n,c)){ok=false;break;}
+            const t=chooseTutor(ctx,n,c,mode);if(t===undefined){ok=false;break;}
+            place(ctx,n,{...c.item,tutor:t});
           }
-          const tutor = chooseTutor(ctx, next, candidate, mode);
-          if (tutor === undefined) {
-            ok = false;
-            break;
-          }
-          place(ctx, next, {...candidate.item, tutor}, lambda);
-        }
-        if (ok && betterState(next, best)) best = next;
-      }
-    }
-  }
-  return best;
-}
-function augment(ctx, state, mode, lambda) {
-  const direct = bestAddition(ctx, state, mode, lambda);
-  if (direct) return place(ctx, build(ctx, state.items, lambda),
-    direct.item, lambda);
-  let best = state;
-  for (let i = 0; i < state.items.length; i++) {
-    const item = state.items[i];
-    if (item['pinned']) continue;
-    const remaining = state.items.filter((_, j) => j !== i);
-    const reduced = build(ctx, remaining, lambda);
-    const candidate = ctx.wrap(item);
-    if (mode === 'staffed') {
-      for (const tutor of candidate.tutors) {
-        if (tutor.id === item.tutor ||
-            !tutorCanTake(tutor, item, remaining)) continue;
-        const changed = place(ctx, build(ctx, remaining, lambda),
-          {...item, tutor: tutor.id}, lambda);
-        const addition = bestAddition(ctx, changed, mode, lambda);
-        if (addition) {
-          const next = place(ctx, changed, addition.item, lambda);
-          if (betterState(next, best)) best = next;
+          if(ok&&compare(n,best,spec)>EPS)best=n;
         }
       }
     }
-    // Moving one existing activity can release a slot or a constrained tutor.
-    const replacement = bestAddition(ctx, reduced, mode, lambda,
-      [bucketId(item)], null, itemKey(item));
-    if (replacement) {
-      const changed = place(ctx, reduced, replacement.item, lambda);
-      const addition = bestAddition(ctx, changed, mode, lambda);
-      if (addition) {
-        const next = place(ctx, changed, addition.item, lambda);
-        if (betterState(next, best)) best = next;
-      }
-    }
-  }
-  if (mode === 'staffed') {
-    for (let i = 0; i < state.items.length; i++) {
-      const a = state.items[i];
-      if (a['pinned']) continue;
-      for (let j = i + 1; j < state.items.length; j++) {
-        const b = state.items[j];
-        if (b['pinned'] || a.tutor === b.tutor) continue;
-        const rest = state.items.filter((_, k) => k !== i && k !== j);
-        const ta = ctx.tutors.find((t) => t.id === b.tutor);
-        const tb = ctx.tutors.find((t) => t.id === a.tutor);
-        const first = {...a, tutor: b.tutor};
-        const second = {...b, tutor: a.tutor};
-        if (!tutorCanTake(ta, first, rest) ||
-            !tutorCanTake(tb, second, [...rest, first])) continue;
-        const changed = build(ctx, [...rest, first, second], lambda);
-        const addition = bestAddition(ctx, changed, mode, lambda);
-        if (addition) {
-          const next = place(ctx, changed, addition.item, lambda);
-          if (betterState(next, best)) best = next;
-        }
-      }
-    }
-  }
-  return best;
-}
-function improve(ctx, initial, mode, lambda) {
-  let state = initial;
-  // Deterministic finite budget. A feasible result is not proof of global
-  // optimality or proof that every pending block is mathematically impossible.
-  for (let iteration = 0; iteration < 16; iteration++) {
-    const pending = ctx.buckets.some((b) =>
-      (state.counts.get(b.id) || 0) < b.qty);
-    const repaired = pending ? augment(ctx, state, mode, lambda) : state;
-    if (betterState(repaired, state)) {
-      state = repaired;
-      continue;
-    }
-    const changed = improveSingle(ctx, state, mode, lambda);
-    if (betterState(changed, state)) {
-      state = changed;
-      continue;
-    }
-    const swapped = improveSwap(ctx, state, mode, lambda);
-    if (!betterState(swapped, state)) break;
-    state = swapped;
+    if(best===state)break;state=best;
   }
   return state;
 }
-function scopeFor(model, config, type) {
-  if (type === 'reinforce' && config.subjects.length) {
-    return model.groups.filter((g) => config.subjects.includes(g.sigla));
+function local(ctx,mode,spec,locked,seeds=[]){
+  const budget={visits:0};
+  let best=null;
+  for(const order of ['interleaved',['consult','reinforce'],['reinforce','consult']]){
+    const s=construct(ctx,mode,spec,locked,order,budget);
+    if(compare(s,best,spec)>EPS)best=s;
+    if(budget.visits>=LOCAL_LIMITS.unitVisits)break;
   }
-  if (type === 'reinforce' && (config.reinforceProfiles || []).length &&
-      config.reinforceProfiles.reduce((n,p)=>n+p.qty,0) === config.counts.reinforce) {
-    return model.groups.filter((g) =>
-      config.reinforceProfiles.some((p) => p.subject === g.sigla));
-  }
-  if (type === 'consult' && config.profiles.length &&
-      config.profiles.reduce((n, p) => n + p.qty, 0) === config.counts.consult) {
-    return model.groups.filter((g) =>
-      config.profiles.some((p) => p.areas.includes(g.area)));
-  }
-  return model.groups;
+  for(const s of seeds){const a=build(ctx,s);if(compare(a,best,spec)>EPS)best=a;}
+  return improve(ctx,best,mode,spec,budget);
 }
-export function summarize(model, config, items, criterion = 'balanced') {
-  const ctx = prepare(model, config, []);
-  const lambda = CRITERIA[criterion].lambda;
-  const state = build(ctx, items, lambda);
-  const metrics = {};
-  for (const type of TYPES) {
-    const offset = type === 'consult' ? 0 : ctx.n;
-    const scope = new Set(scopeFor(model, config, type));
-    const total = [...scope].reduce((sum, g) => sum + g.cupo, 0);
-    let weekly = 0, daily = 0, reached = 0, reachedDays = 0, totalDays = 0;
-    model.groups.forEach((g, i) => {
-      if (!scope.has(g)) return;
-      const week = 1 - state.remainingWeek[offset + i];
-      weekly += g.cupo * week;
-      if (week > EPSILON) reached++;
-      for (const day of g.days) {
-        const value = 1 - state.remainingDay[(offset + i) * 5 + day];
-        daily += g.cupo * value / g.days.length;
-        if (value > EPSILON) reachedDays++;
-        totalDays++;
-      }
-    });
-    const assigned = items.filter((x) => x.type === type).length;
-    metrics[type] = {
-      assigned, requested: config.counts[type],
-      pending: Math.max(0, config.counts[type] - assigned),
-      weeklyIndex: total ? 100 * weekly / total : 0,
-      dailyIndex: total ? 100 * daily / total : 0,
-      reached, totalGroups: scope.size, reachedDays, totalDays,
-      associatedCupos: total,
-    };
-  }
-  return {score: state.score, metrics};
+export function summarize(model,config,items,criterion='balanced'){
+  const result=evaluate(model,config,items);
+  // Compatibility with old export; score is not a combined objective.
+  return {...result,score:criterion==='daily'?result.objectives.daily:result.objectives.weekly};
 }
-export function solve(model, config, tutors, mode = 'academic',
-    criterion = 'balanced', locked = [], excluded = []) {
-  const errors = [...configErrors(model, config),
-    ...validatePlan(model, config, locked, tutors, mode, excluded)];
-  if (errors.length) return {mode, criterion, items: locked, errors};
-  const ctx = prepare(model, config, tutors, excluded);
-  const lambda = CRITERIA[criterion].lambda;
-  const fixed = locked.map((item) => ({...item, pinned: true}));
-  let best = null;
-  for (const order of ['interleaved', ['consult', 'reinforce'],
-    ['reinforce', 'consult']]) {
-    const initial = construct(ctx, mode, lambda, fixed, order);
-    const result = improve(ctx, initial, mode, lambda);
-    if (!best || betterState(result, best)) best = result;
-  }
-  const items = best.items.sort((a, b) => a.slot.localeCompare(b.slot) ||
-    a.type.localeCompare(b.type));
-  return {
-    mode, criterion, items,
-    errors: validatePlan(model, config, items, tutors, mode, excluded),
-    ...summarize(model, config, items, criterion),
-  };
+export function makeResult(ctx,mode,items,quality='local',proof=null,excluded=[]){
+  const sorted=items.slice().sort((a,b)=>a.slot.localeCompare(b.slot)||a.type.localeCompare(b.type)||itemKey(a).localeCompare(itemKey(b)));
+  return {mode,criterion:'balanced',items:sorted,errors:validatePlan(ctx.model,ctx.config,sorted,ctx.tutors,mode,excluded),
+    quality,proof,...summarize(ctx.model,ctx.config,sorted)};
 }
-export function solveAlternatives(model, config, tutors, mode, locked = [],
-    excluded = []) {
-  return Object.fromEntries(Object.keys(CRITERIA).map((criterion) =>
-    [criterion, solve(model, config, tutors, mode, criterion, locked, excluded)]));
+export function dominates(a,b){
+  if(a.items.length!==b.items.length)return a.items.length>b.items.length;
+  const x=a.objectives,y=b.objectives;
+  return x.weekly>=y.weekly-EPS&&x.daily>=y.daily-EPS&&(x.weekly>y.weekly+EPS||x.daily>y.daily+EPS);
 }
-/** Removal-based contribution; independent of the order of construction. */
-export function explain(model, config, items, item, tutors, mode, criterion,
-    excluded = []) {
-  const ctx = prepare(model, config, tutors, excluded);
-  const lambda = CRITERIA[criterion].lambda;
-  const reduced = build(ctx, items.filter((x) => itemKey(x) !== itemKey(item)),
-    lambda);
-  const gain = marginal(reduced, ctx.wrap(item), lambda);
-  const candidates = ctx.groups.get(bucketId(item)) || [];
-  const alternatives = [];
-  for (const candidate of candidates) {
-    if (candidate.key === itemKey(item) || !canPlace(ctx, reduced, candidate)) {
-      continue;
-    }
-    const tutor = chooseTutor(ctx, reduced, candidate, mode, item.tutor);
-    if (tutor === undefined) continue;
-    alternatives.push({
-      item: {...candidate.item, tutor, pinned: item['pinned']},
-      gain: marginal(reduced, candidate, lambda),
-    });
+export function frontier(plans){
+  const valid=plans.filter(p=>p?.objectives&&!p.errors?.length);
+  const unique=[];
+  for(const p of valid){
+    const existing=unique.findIndex(q=>q.items.length===p.items.length&&Math.abs(q.objectives.weekly-p.objectives.weekly)<EPS&&Math.abs(q.objectives.daily-p.objectives.daily)<EPS);
+    if(existing<0)unique.push(p);
+    else if(p.quality==='certified'&&unique[existing].quality!=='certified')unique[existing]=p;
   }
-  alternatives.sort((a, b) => b.gain - a.gain ||
-    itemKey(a.item).localeCompare(itemKey(b.item)));
-  const rows = evidence(model, item).map((p) => ({
-    ...p, access: accessValue(model, item, p.index),
-    distance: model.access[item.slot][p.index].distance,
-    factor: model.access[item.slot][p.index].factor,
-  }));
-  return {gain, alternatives: alternatives.slice(0, 5), rows};
+  return unique.filter(p=>!unique.some(q=>q!==p&&dominates(q,p))).sort((a,b)=>b.objectives.weekly-a.objectives.weekly||a.objectives.daily-b.objectives.daily);
+}
+export function labelFrontier(plans){
+  const f=frontier(plans);if(!f.length)return {};
+  const selected=Math.floor((f.length-1)/2),map={};
+  const put=(key,p)=>map[key]={...p,criterion:key,score:key==='daily'?p.objectives.daily:p.objectives.weekly};
+  put('weekly',f[0]);put('daily',f.at(-1));put('balanced',f[selected]);
+  // At most five representatives. No weighted combination; indices by order on the frontier.
+  const rest=f.filter((_,i)=>i!==0&&i!==f.length-1&&i!==selected);
+  if(rest.length){put('pareto-1',rest[0]);if(rest.length>1)put('pareto-2',rest.at(-1));}
+  return map;
+}
+export function solveLocalPlans(model,config,tutors,mode='academic',locked=[],excluded=[]){
+  const errors=[...configErrors(model,config),...validatePlan(model,config,locked,tutors,mode,excluded)];
+  if(errors.length)return {errors,ctx:null,plans:[]};
+  const ctx=prepare(model,config,tutors,excluded,locked);
+  const fixed=locked.map(x=>({...x,pinned:true}));
+  const w=local(ctx,mode,objectiveSpec('weekly'),fixed),d=local(ctx,mode,objectiveSpec('daily'),fixed,[w.items]);
+  const w2=local(ctx,mode,objectiveSpec('weekly'),fixed,[w.items,d.items]);
+  const seeds=[w2.items,d.items];const plans=[makeResult(ctx,mode,w2.items,'local',null,excluded),makeResult(ctx,mode,d.items,'local',null,excluded)];
+  const low=Math.min(w2.weekly,d.weekly),high=Math.max(w2.weekly,d.weekly);
+  if(high-low>EPS)for(const f of [.25,.5,.75]){
+    const r=local(ctx,mode,objectiveSpec('daily',low+(high-low)*f),fixed,seeds);
+    plans.push(makeResult(ctx,mode,r.items,'local',null,excluded));
+  }
+  return {errors:[],ctx,plans};
+}
+export function solveAlternatives(model,config,tutors,mode,locked=[],excluded=[]){
+  const r=solveLocalPlans(model,config,tutors,mode,locked,excluded);
+  if(r.errors.length)return Object.fromEntries(['balanced','weekly','daily'].map(criterion=>[criterion,{mode,criterion,items:locked,errors:r.errors}]));
+  return labelFrontier(r.plans);
+}
+export function solve(model,config,tutors,mode='academic',criterion='balanced',locked=[],excluded=[]){
+  const r=solveAlternatives(model,config,tutors,mode,locked,excluded);return r[criterion]||r.balanced;
+}
+export function explain(model,config,items,item,tutors,mode,criterion,excluded=[]){
+  const ctx=prepare(model,config,tutors,excluded,items);
+  const rem=items.filter(x=>itemKey(x)!==itemKey(item)),state=build(ctx,rem);
+  const gain=marginal(ctx,state,ctx.byKey.get(itemKey(item)));
+  const candidates=[];
+  for(const c of ctx.groups.get(bucketId(item))||[]){
+    if(c.key===itemKey(item)||!eligible(ctx,state,c))continue;
+    const tutor=chooseTutor(ctx,state,c,mode,item.tutor);if(tutor===undefined)continue;
+    // A fixed activity may only be changed explicitly by the user; alternative
+    // retains its pinned flag and is validated against the original constraints.
+    const alternative={...c.item,tutor,pinned:item.pinned};
+    if(validatePlan(model,config,[...rem,alternative],tutors,mode,excluded).length)continue;
+    const v=marginal(ctx,state,c);
+    candidates.push({item:alternative,contribution:v,delta:{weekly:v.weekly-gain.weekly,daily:v.daily-gain.daily}});
+  }
+  // Return the non-dominated one-replacement alternatives, with extremes and
+  // representative interior points, not a weighted ranking.
+  candidates.sort((a,b)=>b.contribution.weekly-a.contribution.weekly||b.contribution.daily-a.contribution.daily||itemKey(a.item).localeCompare(itemKey(b.item)));
+  const alternatives=[];let bestD=-Infinity;
+  for(const c of candidates){if(c.contribution.daily>bestD+EPS){alternatives.push(c);bestD=c.contribution.daily;}}
+  const visible=alternatives.length<=5?alternatives:[0,.25,.5,.75,1].map(f=>alternatives[Math.round(f*(alternatives.length-1))]);
+  const key=criterion==='daily'?'daily':'weekly';
+  return {gain:gain[key],contribution:gain,alternatives:visible.map(a=>({...a,gain:a.contribution[key]})),alternativeCount:alternatives.length,
+    rows:evidence(model,item).map(g=>({...g,...model.access[item.slot][g.index],access:accessValue(model,item,g.index)}))};
 }
