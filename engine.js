@@ -190,6 +190,14 @@
     const open = new Set(
       items.filter((x) => x.type === 'opening').map((x) => x.slot)
     );
+    if (
+      config.openingSlots.some((s) => !open.has(s)) ||
+      open.size !== config.openingSlots.length
+    ) {
+      errors.push(
+        'El horario fijo del CIAC no se puede modificar en la propuesta.'
+      );
+    }
     for (const x of items) {
       if (!Object.hasOwn(counts, x.type)) {
         errors.push('Tipo desconocido');
@@ -307,13 +315,11 @@
       ? config.profiles
       : active.flatMap((a, i) => [
           { id: null, areas: [a], qty: config.counts.consult },
-          ...active
-            .slice(i + 1)
-            .map((b) => ({
-              id: null,
-              areas: [a, b],
-              qty: config.counts.consult,
-            })),
+          ...active.slice(i + 1).map((b) => ({
+            id: null,
+            areas: [a, b],
+            qty: config.counts.consult,
+          })),
         ]);
     const subjects = model.courses.filter(
       (c) => !config.subjects.length || config.subjects.includes(c.sig)
@@ -342,14 +348,18 @@
       }
     }
     function run(order) {
-      const result = locked.map((x) => ({ ...x }));
+      const result = [
+        ...config.openingSlots.map((slot) => ({
+          type: 'opening',
+          slot,
+          areas: [],
+        })),
+        ...locked.filter((x) => x.type !== 'opening').map((x) => ({ ...x })),
+      ];
       const initial = validate(model, config, result, tutors, ideal);
       if (initial.length) {
         return { items: result, errors: initial };
       }
-      const opening = (slot) => ({ type: 'opening', slot, areas: [] });
-      const opened = () =>
-        new Set(result.filter((x) => x.type === 'opening').map((x) => x.slot));
       const getScore = (x, covered) => {
         const d = detail(model, x, covered);
         const relative = model.groups.reduce((n, g) => n + g.cupo, 0);
@@ -366,63 +376,48 @@
           result.filter((x) => x.type === type).length < config.counts[type]
         ) {
           const covered = coverage(model, result, type).values;
-          const op = opened();
           let best = null;
           let value = -1;
-          const candidates =
-            type === 'opening'
-              ? config.allowed.opening.map(opening)
-              : allCandidates.filter((c) => c.type === type);
+          const candidates = allCandidates.filter((c) => c.type === type);
           for (const c of candidates) {
             if (result.some((x) => x.type === type && x.slot === c.slot)) {
               continue;
             }
-            const extra =
-              type !== 'opening' && config.inside && !op.has(c.slot)
-                ? [opening(c.slot)]
-                : [];
-            if (
-              extra.length &&
-              (!config.allowed.opening.includes(c.slot) ||
-                op.size >= config.counts.opening)
-            ) {
+            if (!config.openingSlots.includes(c.slot)) {
               continue;
             }
             // Do not propose activities with no same-day available capacity in the proxy.
             if (detail(model, c).free <= 0) {
               continue;
             }
-            const matches =
-              type === 'opening' || ideal
-                ? [null]
-                : tutors.filter((t) => eligible(t, c));
+            const matches = ideal
+              ? [null]
+              : tutors.filter((t) => eligible(t, c));
             for (const tutor of matches) {
               const x = { ...c, tutor: tutor?.id || null };
               if (
-                validate(model, config, [...result, ...extra, x], tutors, ideal)
-                  .length
+                validate(model, config, [...result, x], tutors, ideal).length
               ) {
                 continue;
               }
-              const score = getScore(x, covered) + (extra.length ? 0 : 0.0001);
+              const score = getScore(x, covered);
               if (score > value) {
                 value = score;
-                best = [...extra, x];
+                best = x;
               }
             }
           }
           if (!best) {
             break;
           }
-          result.push(...best);
+          result.push(best);
         }
       }
       return { items: result, errors: [] };
     }
     const variants = [
-      run(['reinforce', 'consult', 'opening']),
-      run(['consult', 'reinforce', 'opening']),
-      run(['opening', 'consult', 'reinforce']),
+      run(['reinforce', 'consult']),
+      run(['consult', 'reinforce']),
     ];
     function rank(r) {
       return r.errors.length

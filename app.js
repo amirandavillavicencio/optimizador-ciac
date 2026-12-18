@@ -4,7 +4,7 @@ const byId = (id) => document.getElementById(id);
 const queryAll = (s, p = document) => [...p.querySelectorAll(s)];
 const TYPES = ['opening', 'consult', 'reinforce'];
 const RESOURCE_NAMES = {
-  opening: 'Apertura',
+  opening: 'Funcionamiento CIAC',
   consult: 'Consultoría',
   reinforce: 'Reforzamiento',
 };
@@ -42,12 +42,15 @@ let tutors = [];
 let profiles = [];
 let days = [0, 1, 2, 3, 4];
 let limits = {};
+let openingHours = {};
+let weights = [35, 40, 25];
 let plans = {};
 let solution = null;
 let locked = [];
 let editing = null;
 let draftSlots = [];
 let loadedName = '';
+let savedFields = {};
 try {
   const saved = JSON.parse(
     window.localStorage.getItem('ciac-settings-v1') || '{}'
@@ -56,7 +59,10 @@ try {
   profiles = Array.isArray(saved.profiles) ? saved.profiles : [];
   days = saved.days || days;
   limits = saved.limits || {};
-  for (const [id, v] of Object.entries(saved.fields || {})) {
+  openingHours = saved.openingHours || {};
+  weights = saved.weights || weights;
+  savedFields = saved.fields || {};
+  for (const [id, v] of Object.entries(savedFields)) {
     if (byId(id)) {
       byId(id).type === 'checkbox'
         ? (byId(id).checked = v)
@@ -73,21 +79,15 @@ function persist() {
         profiles,
         days,
         limits,
+        openingHours,
+        weights,
         fields: Object.fromEntries(
-          [
-            'campus',
-            'opening',
-            'consult',
-            'reinforce',
-            'target',
-            'require-opening',
-            'weight-activity',
-            'weight-availability',
-            'weight-reach',
-          ].map((id) => [
-            id,
-            byId(id).type === 'checkbox' ? byId(id).checked : byId(id).value,
-          ])
+          ['campus', 'consult', 'reinforce', 'start-block', 'end-block'].map(
+            (id) => [
+              id,
+              byId(id).type === 'checkbox' ? byId(id).checked : byId(id).value,
+            ]
+          )
         ),
       })
     );
@@ -150,40 +150,144 @@ function renderDays() {
       })
   );
 }
-function renderLimits() {
-  byId('restrictions').innerHTML = TYPES.map(
-    (t) =>
-      '<fieldset><legend>' +
-      RESOURCE_NAMES[t] +
-      '</legend>' +
-      engine.DAYS.map(
-        (d, i) =>
-          '<div class="limit-row"><span>' +
-          d.slice(0, 3) +
-          '</span>' +
-          ['start', 'end']
-            .map(
-              (k) =>
-                '<select aria-label="' +
-                escapeHtml(RESOURCE_NAMES[t] + ' ' + d + ' ' + k) +
-                '" data-limit="' +
-                t +
-                ':' +
-                i +
-                ':' +
-                k +
-                '"><option value="">General</option>' +
-                options(
-                  engine.BLOCKS.map((b) => [b, engine.blockLabel(b)]),
-                  [String(limits[t + ':' + i + ':' + k] ?? '')]
-                ) +
-                '</select>'
+function openingSchedule() {
+  return openingHours[byId('campus').value] || {};
+}
+function fixedOpeningSlots() {
+  const schedule = openingSchedule();
+  return engine.DAYS.flatMap((_, d) => {
+    const hours = schedule[d];
+    if (!hours) return [];
+    const start = engine.BLOCKS.indexOf(hours.start);
+    const end = engine.BLOCKS.indexOf(hours.end);
+    return start >= 0 && end >= start
+      ? engine.BLOCKS.slice(start, end + 1).map((b) => d + ':' + b)
+      : [];
+  });
+}
+function renderOpeningHours() {
+  const schedule = openingSchedule();
+  const startTimes = {
+    3: '09:40',
+    5: '11:05',
+    7: '12:30',
+    0: '13:40',
+    9: '14:40',
+    11: '16:05',
+  };
+  const endTimes = {
+    3: '10:50',
+    5: '12:15',
+    7: '13:40',
+    0: '14:40',
+    9: '15:50',
+    11: '17:15',
+  };
+  const label = (block, times) =>
+    engine.blockLabel(block) + (times[block] ? ' · ' + times[block] : '');
+  byId('opening-hours').innerHTML =
+    '<div class="opening-row opening-header"><span>Día</span><span>Apertura</span><span>Cierre</span></div>' +
+    engine.DAYS.map((day, d) => {
+      const hours = schedule[d];
+      const ends = hours
+        ? engine.BLOCKS.slice(engine.BLOCKS.indexOf(hours.start))
+        : [];
+      return (
+        '<div class="opening-row"><span>' +
+        day.slice(0, 3) +
+        '</span><select data-open-day="' +
+        d +
+        '" aria-label="Apertura ' +
+        day +
+        '">' +
+        options(
+          [
+            ['', 'Cerrado'],
+            ...engine.BLOCKS.map((b) => [b, label(b, startTimes)]),
+          ],
+          [String(hours?.start ?? '')]
+        ) +
+        '</select><select data-close-day="' +
+        d +
+        '" aria-label="Cierre ' +
+        day +
+        '"' +
+        (hours ? '' : ' disabled') +
+        '>' +
+        (hours
+          ? options(
+              ends.map((b) => [b, label(b, endTimes)]),
+              [String(hours.end)]
             )
-            .join('') +
-          '</div>'
-      ).join('') +
-      '</fieldset>'
-  ).join('');
+          : '<option>—</option>') +
+        '</select></div>'
+      );
+    }).join('');
+  queryAll('[data-open-day]').forEach((el) => {
+    el.onchange = () => {
+      const d = +el.dataset['openDay'];
+      const current = { ...openingSchedule() };
+      if (el.value === '') {
+        delete current[d];
+      } else {
+        const start = +el.value;
+        const oldEnd = current[d]?.end;
+        current[d] = {
+          start,
+          end:
+            engine.BLOCKS.indexOf(oldEnd) >= engine.BLOCKS.indexOf(start)
+              ? oldEnd
+              : start,
+        };
+      }
+      openingHours[byId('campus').value] = current;
+      renderOpeningHours();
+      invalidate();
+    };
+  });
+  queryAll('[data-close-day]').forEach((el) => {
+    el.onchange = () => {
+      openingSchedule()[+el.dataset['closeDay']].end = +el.value;
+      invalidate();
+    };
+  });
+}
+function renderLimits() {
+  byId('restrictions').innerHTML = TYPES.filter((t) => t !== 'opening')
+    .map(
+      (t) =>
+        '<fieldset><legend>' +
+        RESOURCE_NAMES[t] +
+        '</legend>' +
+        engine.DAYS.map(
+          (d, i) =>
+            '<div class="limit-row"><span>' +
+            d.slice(0, 3) +
+            '</span>' +
+            ['start', 'end']
+              .map(
+                (k) =>
+                  '<select aria-label="' +
+                  escapeHtml(RESOURCE_NAMES[t] + ' ' + d + ' ' + k) +
+                  '" data-limit="' +
+                  t +
+                  ':' +
+                  i +
+                  ':' +
+                  k +
+                  '"><option value="">General</option>' +
+                  options(
+                    engine.BLOCKS.map((b) => [b, engine.blockLabel(b)]),
+                    [String(limits[t + ':' + i + ':' + k] ?? '')]
+                  ) +
+                  '</select>'
+              )
+              .join('') +
+            '</div>'
+        ).join('') +
+        '</fieldset>'
+    )
+    .join('');
   queryAll('[data-limit]').forEach((el) => {
     el.value = limits[el.dataset['limit']] ?? '';
     el.onchange = () => {
@@ -251,20 +355,30 @@ function renderProfiles() {
   );
 }
 function getConfig() {
-  const counts = Object.fromEntries(TYPES.map((t) => [t, readNumber(t) ?? 0]));
+  const openingSlots = fixedOpeningSlots();
+  const counts = {
+    opening: openingSlots.length,
+    consult: readNumber('consult') ?? 0,
+    reinforce: readNumber('reinforce') ?? 0,
+  };
   if (
     Object.values(counts).some((x) => !Number.isInteger(x) || x < 0 || x > 45)
   ) {
     throw Error('Ingresa cantidades enteras entre 0 y 45.');
   }
-  if (!Object.values(counts).some(Boolean)) {
-    throw Error('Configura al menos un bloque.');
+  if (!openingSlots.length) {
+    throw Error('Define primero el horario de apertura y cierre del CIAC.');
+  }
+  if (!counts.consult && !counts.reinforce) {
+    throw Error(
+      'Indica cuántos bloques de consultoría o reforzamiento tienes.'
+    );
   }
   if (!days.length) {
-    throw Error('Selecciona al menos un día.');
+    throw Error('Selecciona al menos un día para las actividades.');
   }
-  const allowed = {};
-  for (const t of TYPES) {
+  const allowed = { opening: openingSlots };
+  for (const t of ['consult', 'reinforce']) {
     allowed[t] = [];
     for (const d of days) {
       const start = limits[t + ':' + d + ':start'] || byId('start-block').value;
@@ -276,7 +390,11 @@ function getConfig() {
           'Límite invertido: ' + RESOURCE_NAMES[t] + ' ' + engine.DAYS[d]
         );
       }
-      allowed[t].push(...engine.BLOCKS.slice(a, b + 1).map((x) => d + ':' + x));
+      allowed[t].push(
+        ...engine.BLOCKS.slice(a, b + 1)
+          .map((x) => d + ':' + x)
+          .filter((s) => openingSlots.includes(s))
+      );
     }
   }
   if (
@@ -290,24 +408,14 @@ function getConfig() {
       'Los perfiles deben tener disciplinas y sumar exactamente los bloques de consultoría.'
     );
   }
-  const weights = ['activity', 'availability', 'reach'].map(
-    (k) => +byId('weight-' + k).value
-  );
-  if (!weights.some(Boolean)) {
-    throw Error('Define al menos una ponderación mayor a cero.');
-  }
-  const target = readNumber('target');
-  if (target !== null && (target < 0 || target > 100)) {
-    throw Error('Objetivo entre 0 y 100.');
-  }
   return {
     counts,
     allowed,
-    inside: byId('require-opening').checked,
+    inside: true,
+    openingSlots,
     profiles: profiles.map((p) => ({ ...p })),
     subjects: selected('reinforce-subjects'),
     weights,
-    target,
   };
 }
 function updateModel() {
@@ -337,6 +445,7 @@ function updateModel() {
       model.careers.map((c) => [c, c])
     );
     renderAnalysis();
+    renderOpeningHours();
     invalidate();
   } catch (e) {
     model = null;
@@ -509,7 +618,7 @@ byId('scenario').onchange = () => {
 };
 function titleFor(x) {
   return x.type === 'opening'
-    ? 'Apertura'
+    ? 'CIAC abierto'
     : x.type === 'consult'
       ? x.areas
           .map((a) => AREA_ABBREVIATIONS[engine.AREAS.indexOf(a)])
@@ -517,14 +626,21 @@ function titleFor(x) {
       : x.subject;
 }
 function renderResult() {
-  const items = solution?.items || [];
-  for (const t of TYPES) {
-    byId('metric-' + t).textContent = solution
-      ? items.filter((x) => x.type === t).length + ' / ' + (readNumber(t) || 0)
-      : '—';
+  const openSlots = fixedOpeningSlots();
+  const items =
+    solution?.items ||
+    openSlots.map((slot) => ({ type: 'opening', slot, areas: [] }));
+  byId('metric-opening').textContent = String(openSlots.length);
+  for (const t of ['consult', 'reinforce']) {
+    byId('metric-' + t).textContent =
+      items.filter((x) => x.type === t).length + ' / ' + (readNumber(t) || 0);
+    byId('coverage-' + t).textContent =
+      solution && readNumber(t)
+        ? 'Alcance estimado: ' + solution.coverage[t].toFixed(1) + '%'
+        : 'Bloques asignados / disponibles';
   }
   byId('metric-coverage').textContent = solution
-    ? solution.coverage.opening.toFixed(1) + '%'
+    ? String(solution.missing.consult + solution.missing.reinforce)
     : '—';
   byId('schedule').innerHTML = tableGrid(
     (s) =>
@@ -533,26 +649,26 @@ function renderResult() {
       '">' +
       items
         .map((x, i) =>
-          x.slot === s
-            ? '<button class="block-chip chip-' +
-              (x.type === 'opening'
-                ? 'opening'
-                : AREA_CLASSES[engine.AREAS.indexOf(x.areas[0])]) +
-              '" data-edit="' +
-              i +
-              '" title="Editar bloque">' +
-              escapeHtml(titleFor(x)) +
-              (x.type === 'reinforce' ? ' · Ref.' : '') +
-              (x['tutor']
-                ? '<small>' +
-                  escapeHtml(tutors.find((t) => t.id === x['tutor'])?.name) +
-                  '</small>'
-                : '') +
-              (locked.some((l) => l.type === x.type && l.slot === x.slot)
-                ? ' 🔒'
-                : '') +
-              '</button>'
-            : ''
+          x.slot === s && x.type === 'opening'
+            ? '<span class="block-chip chip-opening">CIAC abierto</span>'
+            : x.slot === s
+              ? '<button class="block-chip chip-' +
+                AREA_CLASSES[engine.AREAS.indexOf(x.areas[0])] +
+                '" data-edit="' +
+                i +
+                '" title="Editar bloque">' +
+                escapeHtml(titleFor(x)) +
+                (x.type === 'reinforce' ? ' · Ref.' : '') +
+                (x['tutor']
+                  ? '<small>' +
+                    escapeHtml(tutors.find((t) => t.id === x['tutor'])?.name) +
+                    '</small>'
+                  : '') +
+                (locked.some((l) => l.type === x.type && l.slot === x.slot)
+                  ? ' 🔒'
+                  : '') +
+                '</button>'
+              : ''
         )
         .join('') +
       '</div>'
@@ -565,12 +681,12 @@ function renderResult() {
     ? solution.ideal
       ? 'Ideal · sin tutores'
       : 'Factible · con tutores'
-    : 'Sin recomendaciones';
+    : 'Horario definido · sin recomendaciones';
   if (!solution) {
     byId('recommendations').className = 'empty-area';
     byId('recommendations').textContent = 'Aún no hay propuestas calculadas.';
     byId('result-note').textContent = model
-      ? 'Define tus recursos para calcular la planificación.'
+      ? 'Define el horario del CIAC y los bloques disponibles para generar recomendaciones.'
       : 'Esperando los horarios académicos.';
     return;
   }
@@ -578,29 +694,17 @@ function renderResult() {
     .filter(([, n]) => n)
     .map(([t, n]) => RESOURCE_NAMES[t] + ': ' + n)
     .join(', ');
-  const cfg = getConfig();
   byId('result-note').textContent =
     (missing
       ? 'Pendientes: ' + missing + '. '
-      : 'Todos los bloques asignados. ') +
+      : 'Todos los bloques de atención asignados. ') +
     (solution.errors || []).join('; ') +
-    ' Cobertura académica por cupos-paralelo: ' +
-    TYPES.map(
-      (t) => RESOURCE_NAMES[t] + ' ' + solution.coverage[t].toFixed(1) + '%'
-    ).join(' · ') +
-    (cfg.target !== null
-      ? ' Objetivo de apertura ' +
-        cfg.target +
-        '%: ' +
-        (solution.coverage.opening >= cfg.target
-          ? 'alcanzado.'
-          : 'no alcanzado en esta propuesta.')
-      : '');
+    ' Los porcentajes estiman el alcance académico, no la asistencia real.';
   byId('recommendations').className = '';
   byId('recommendations').innerHTML =
     '<div class="table-wrap"><table class="recommend-table"><thead><tr><th>Horario</th><th>Recurso</th><th>Tutor</th><th>Paralelos del día</th><th>Cupos asociados</th><th>Disponibilidad estimada</th></tr></thead><tbody>' +
     items
-      .slice()
+      .filter((x) => x.type !== 'opening')
       .sort(
         (a, b) => engine.slots.indexOf(a.slot) - engine.slots.indexOf(b.slot)
       )
@@ -673,17 +777,6 @@ function editItem(i) {
     locked = locked.filter((l) => !(l.type === x.type && l.slot === x.slot));
     if (byId('edit-lock').checked) {
       locked.push(y);
-      if (cfg.inside && y.type !== 'opening') {
-        const o = newItems.find(
-          (z) => z.type === 'opening' && z.slot === y.slot
-        );
-        if (
-          o &&
-          !locked.some((l) => l.type === 'opening' && l.slot === o.slot)
-        ) {
-          locked.push(o);
-        }
-      }
     }
     solution.items = newItems;
     solution.coverage = Object.fromEntries(
@@ -704,7 +797,7 @@ byId('compare').onclick = () => {
       (t) => t.campus === model.campus && t.period === model.period
     );
     const criteria = [
-      ['Ponderación actual', cfg.weights],
+      ['Equilibrado', [35, 40, 25]],
       ['Actividad', [100, 0, 0]],
       ['Disponibilidad', [0, 100, 0]],
       ['Cobertura adicional', [0, 0, 100]],
@@ -721,7 +814,7 @@ byId('compare').onclick = () => {
     }
     const dlg = document.createElement('dialog');
     dlg.innerHTML =
-      '<div class="edit-form"><h2>Comparativa de propuestas</h2><p class="micro">Las tres coberturas usan como denominador los cupos de todos los paralelos base del foco CIAC.</p><div class="table-wrap"><table class="recommend-table"><thead><tr><th>Criterio</th><th>Modalidad</th><th>Apertura</th><th>Consulta</th><th>Refuerzo</th><th>Pendientes</th><th></th></tr></thead><tbody>' +
+      '<div class="edit-form"><h2>Comparativa de propuestas</h2><p class="micro">Las tres coberturas usan como denominador los cupos de todos los paralelos base del foco CIAC.</p><div class="table-wrap"><table class="recommend-table"><thead><tr><th>Criterio</th><th>Modalidad</th><th>Consulta</th><th>Refuerzo</th><th>Pendientes</th><th></th></tr></thead><tbody>' +
       comparisons
         .map(
           ({ label, result: r }, i) =>
@@ -730,9 +823,9 @@ byId('compare').onclick = () => {
             '</td><td>' +
             (r.ideal ? 'Ideal' : 'Factible') +
             '</td>' +
-            TYPES.map((t) => '<td>' + r.coverage[t].toFixed(1) + '%</td>').join(
-              ''
-            ) +
+            ['consult', 'reinforce']
+              .map((t) => '<td>' + r.coverage[t].toFixed(1) + '%</td>')
+              .join('') +
             '<td>' +
             Object.values(r['missing']).reduce((a, b) => a + b, 0) +
             '</td><td><button class="button small outline" data-choice="' +
@@ -749,10 +842,7 @@ byId('compare').onclick = () => {
       (b) =>
         (b.onclick = () => {
           const c = comparisons[+b.dataset['choice']];
-          ['activity', 'availability', 'reach'].forEach((k, i) => {
-            byId('weight-' + k).value = c.w[i];
-            byId('weight-' + k + '-value').textContent = c.w[i];
-          });
+          weights = c.w;
           locked = [];
           plans = {};
           byId('scenario').value = c.result.ideal ? 'ideal' : 'factible';
@@ -1014,27 +1104,17 @@ queryAll('.tab').forEach(
 for (const id of ['start-block', 'end-block']) {
   byId(id).innerHTML = options(
     engine.BLOCKS.map((b) => [b, engine.blockLabel(b)]),
-    [id === 'start-block' ? '3' : '11']
+    [savedFields[id] || (id === 'start-block' ? '1' : '15')]
   );
 }
 for (const id of [
-  'opening',
   'consult',
   'reinforce',
-  'target',
   'start-block',
   'end-block',
-  'require-opening',
   'reinforce-subjects',
 ]) {
   byId(id).onchange = invalidate;
-}
-for (const k of ['activity', 'availability', 'reach']) {
-  byId('weight-' + k + '-value').textContent = byId('weight-' + k).value;
-  byId('weight-' + k).oninput = () => {
-    byId('weight-' + k + '-value').textContent = byId('weight-' + k).value;
-  };
-  byId('weight-' + k).onchange = invalidate;
 }
 byId('add-profile').onclick = () => {
   profiles.push({ id: createId(), areas: [], qty: 1 });
@@ -1042,6 +1122,7 @@ byId('add-profile').onclick = () => {
   invalidate();
 };
 renderDays();
+renderOpeningHours();
 renderLimits();
 renderProfiles();
 renderTutors();

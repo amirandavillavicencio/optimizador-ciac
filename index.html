@@ -39,8 +39,8 @@
           <div>
             <h1>Planificación semanal</h1>
             <p class="subtitle">
-              Distribuye los bloques de apertura, consultoría y reforzamiento
-              según los horarios académicos.
+              Define cuándo abre el CIAC y cuántos bloques de consultoría y
+              reforzamiento tienes disponibles.
             </p>
           </div>
           <div class="head-actions">
@@ -61,24 +61,26 @@
         <div id="alerts" aria-live="polite"></div>
         <section class="metric-grid" aria-label="Bloques configurados">
           <div class="metric">
-            <span>Apertura</span>
+            <span>Funcionamiento CIAC</span>
             <strong id="metric-opening">—</strong>
-            <small>Bloques semanales</small>
+            <small>Bloques abiertos por semana</small>
           </div>
           <div class="metric">
             <span>Consultoría</span>
             <strong id="metric-consult">—</strong>
-            <small>Bloques semanales</small>
+            <small id="coverage-consult">Bloques asignados / disponibles</small>
           </div>
           <div class="metric">
             <span>Reforzamiento</span>
             <strong id="metric-reinforce">—</strong>
-            <small>Bloques semanales</small>
+            <small id="coverage-reinforce"
+              >Bloques asignados / disponibles</small
+            >
           </div>
           <div class="metric">
-            <span>Cobertura</span>
+            <span>Bloques pendientes</span>
             <strong id="metric-coverage">—</strong>
-            <small>Alcance estimado por cupos-paralelo</small>
+            <small>Consultorías y reforzamientos sin asignar</small>
           </div>
         </section>
         <div class="main-grid">
@@ -93,17 +95,16 @@
             <select id="period">
               <option>2027-1</option>
             </select>
+            <div class="sectionline"></div>
+            <div class="sectionhead">Horario del CIAC</div>
+            <p class="micro">
+              Selecciona el primer y último bloque de funcionamiento de cada
+              día.
+            </p>
+            <div id="opening-hours"></div>
+            <div class="sectionline"></div>
+            <div class="sectionhead">Bloques disponibles</div>
             <div class="field-two">
-              <div>
-                <label for="opening">Apertura</label>
-                <input
-                  id="opening"
-                  type="number"
-                  min="0"
-                  max="45"
-                  placeholder="0"
-                />
-              </div>
               <div>
                 <label for="consult">Consultoría</label>
                 <input
@@ -114,35 +115,33 @@
                   placeholder="0"
                 />
               </div>
-            </div>
-            <label for="reinforce">Reforzamiento</label>
-            <input
-              id="reinforce"
-              type="number"
-              min="0"
-              max="45"
-              placeholder="0"
-            />
-            <label>Días habilitados</label>
-            <div id="day-picks" class="day-picks"></div>
-            <div class="field-two">
               <div>
-                <label for="start-block">Desde bloque</label>
-                <select id="start-block"></select>
-              </div>
-              <div>
-                <label for="end-block">Hasta bloque</label>
-                <select id="end-block"></select>
+                <label for="reinforce">Reforzamiento</label>
+                <input
+                  id="reinforce"
+                  type="number"
+                  min="0"
+                  max="45"
+                  placeholder="0"
+                />
               </div>
             </div>
             <details class="advanced">
-              <summary>Restricciones por día y recurso</summary>
+              <summary>Restricciones de atención (opcional)</summary>
+              <label>Días habilitados para actividades</label>
+              <div id="day-picks" class="day-picks"></div>
+              <div class="field-two">
+                <div>
+                  <label for="start-block">Desde bloque</label
+                  ><select id="start-block"></select>
+                </div>
+                <div>
+                  <label for="end-block">Hasta bloque</label
+                  ><select id="end-block"></select>
+                </div>
+              </div>
               <div id="restrictions"></div>
             </details>
-            <label for="require-opening" class="checkline">
-              <input type="checkbox" id="require-opening" checked />
-              Consultorías y reforzamientos dentro de la apertura
-            </label>
             <div class="sectionline"></div>
             <div class="sectionhead">
               Consultorías
@@ -165,55 +164,6 @@
               Ctrl + clic para seleccionar varias. Si no eliges ninguna, se
               consideran todas las asignaturas identificadas.
             </p>
-            <div class="sectionline"></div>
-            <div class="sectionhead">Ponderación</div>
-            <label for="target">Objetivo de cobertura académica (%)</label>
-            <input
-              id="target"
-              type="number"
-              min="0"
-              max="100"
-              placeholder="Opcional"
-            />
-            <div class="weight">
-              <label for="weight-activity">
-                Actividad académica
-                <output id="weight-activity-value">35</output>
-              </label>
-              <input
-                id="weight-activity"
-                type="range"
-                min="0"
-                max="100"
-                value="35"
-              />
-            </div>
-            <div class="weight">
-              <label for="weight-availability">
-                Disponibilidad
-                <output id="weight-availability-value">40</output>
-              </label>
-              <input
-                id="weight-availability"
-                type="range"
-                min="0"
-                max="100"
-                value="40"
-              />
-            </div>
-            <div class="weight">
-              <label for="weight-reach">
-                Cobertura adicional
-                <output id="weight-reach-value">25</output>
-              </label>
-              <input
-                id="weight-reach"
-                type="range"
-                min="0"
-                max="100"
-                value="25"
-              />
-            </div>
           </aside>
           <section class="panel schedule-panel">
             <div class="panel-title">
@@ -238,7 +188,7 @@
             <div class="legend">
               <span>
                 <i class="dot open"></i>
-                Apertura
+                CIAC abierto
               </span>
               <span>
                 <i class="dot mat"></i>
@@ -322,7 +272,8 @@
             El archivo JSON se procesa localmente en el navegador. No se envían
             datos de tutores a un servidor. La aplicación compara actividad y
             disponibilidad por paralelo, aplica restricciones de tutores y
-            distribuye los bloques configurados.
+            recomienda los bloques de consultoría y reforzamiento dentro del
+            horario de funcionamiento que tú defines.
           </p>
           <h2>Interpretación de resultados</h2>
           <p>

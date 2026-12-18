@@ -7,7 +7,7 @@ Planificador académico estático para GitHub Pages. No necesita servidor, insta
 ## Uso
 
 1. Los horarios 2027-1 se cargan automáticamente. Selecciona campus y período. Puedes reemplazar el archivo desde el navegador.
-2. Indica la cantidad de bloques de apertura, consultoría y reforzamiento, días, rangos y restricciones por día/recurso. Cada bloque CIAC corresponde a dos bloques numerados consecutivos; almuerzo es una franja independiente sin numeración académica. Verifica esta equivalencia antes de planificar.
+2. Define el primer y último bloque de funcionamiento de cada día por campus (o déjalo cerrado). Indica la cantidad de bloques de consultoría y reforzamiento. Puedes aplicar restricciones de atención adicionales. El horario de apertura es fijo y nunca se recomienda ni se modifica por el motor. Cada bloque CIAC corresponde a dos bloques numerados consecutivos; almuerzo es una franja independiente sin numeración académica. Verifica esta equivalencia antes de planificar.
 3. Define perfiles de consultoría individuales o combinados, o deja que el motor los sugiera. Selecciona las asignaturas de reforzamiento, o permite la selección automática.
 4. Registra tutores con carrera, competencias, disponibilidad confirmada, horario académico opcional y cargas máximas. El equipo queda almacenado en el navegador por campus y período.
 5. Genera una propuesta ideal o factible, compara ponderaciones, edita bloques y fija los que deben conservarse. La edición se valida con las mismas restricciones.
@@ -21,9 +21,9 @@ Cada unidad de análisis es un paralelo base con horario y cupo positivo. Para u
 
 Actividad = proporción de paralelos de la disciplina/asignatura con clases ese día. Disponibilidad = cupos ponderados sin conflicto propio / cupos de paralelos activos ese día. Cobertura = suma de cupos de paralelos ponderados por su mejor oportunidad semanal / suma de cupos de todos los paralelos base del foco CIAC. El alcance adicional usa la diferencia respecto de las oportunidades ya cubiertas. Los porcentajes nunca equivalen a estudiantes únicos ni a asistencia.
 
-La búsqueda heurística compara tres órdenes de asignación, prioriza completar los bloques y compara cobertura. Respeta horarios permitidos, cuotas y perfiles, disponibilidad y competencias de tutores, máximos semanales, diarios, por función y consecutivos, ausencia de topes por tutor y la opción de exigir apertura. Si no se logra completar un recurso, se informa cuántos quedan pendientes; no se afirma que exista una solución global óptima ni que sea matemáticamente imposible una alternativa.
+La búsqueda heurística compara dos órdenes de asignación de consultoría y reforzamiento, prioriza completar los bloques y compara cobertura. Respeta horarios permitidos, cuotas y perfiles, disponibilidad y competencias de tutores, máximos semanales, diarios, por función y consecutivos, ausencia de topes por tutor y el horario fijo de funcionamiento. Si no se logra completar un recurso, se informa cuántos quedan pendientes; no se afirma que exista una solución global óptima ni que sea matemáticamente imposible una alternativa.
 
-La configuración inicial permite una consultoría y un reforzamiento por franja, con tutores distintos. No modela salas, demanda histórica o asistencia efectiva. El objetivo porcentual evalúa la apertura en la propuesta generada, sin aumentar recursos.
+La configuración inicial permite una consultoría y un reforzamiento por franja, con tutores distintos. No modela salas, demanda histórica o asistencia efectiva. Las coberturas de consultoría y reforzamiento son estimaciones de alcance académico; no se recomienda la apertura ni se exige un objetivo porcentual.
 
 ## Publicación
 
