@@ -211,8 +211,6 @@ export function analysisView(model, config, ui, plan) {
   const max = Math.max(1, ...Object.values(counters));
   const relevant = activeCourses(model).filter((c) => area === 'all' || c.area === area);
   const selectedSlot = ui.analysisSlot;
-  return `    ${plan ? `<p class="status-line">${esc(qualityLabel(plan))}${plan.search?.reason?' · '+esc(plan.search.reason):''}</p>` : ''}
-    ${plan&&!plan.errors?.length&&plan.distributionSearch&&plan.distributionSearch.mode!=='off'?'<p class="status-line">'+(plan.distributionSearch.found.length?'Alternativas operativas disponibles en el selector y en Comparar.':'No se encontró otra distribución dentro del límite elegido. La búsqueda aproximada no demuestra que sea imposible.')+'</p>':''}
     ${plan&&!plan.errors?.length&&plan.operational?'<p class="status-line">'+operationalText(plan)+'</p>':''}
 <div class="toolbar"><label class="field">Disciplina<select data-change="analysis-area">
     ${options([['all','Todas'],...activeAreas(model).map((a)=>[a,a])],area)}</select></label>
