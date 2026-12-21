@@ -184,7 +184,7 @@ export function scheduleView(model, workspace, team, ui) {
       </div>
       ${ui.compare && ready ? compareView(proposals, workspace.criterion) : ''}
       ${calendarHtml(config, items, team, ui.filter)}
-      <div class="legend">${activeAreas(model).map((a)=>`<span class="${areaClass(a)}"><i></i>${esc(a)}</span>`).join('')}
+      <div class="legend">${consultProfiles(model).map(p=>`<span class="${areaClass(p[0])}"><i></i>${esc(areaLabel(p))}</span>`).join('')}
       <span><i class="closed-swatch"></i>Cerrado</span><span><i class="dash"></i>Reforzamiento</span>
       ${items.some((x) => x['pinned']) ? '<span>⌑ Fijado</span>' : ''}
       </div>
