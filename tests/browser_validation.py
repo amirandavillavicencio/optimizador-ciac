@@ -35,7 +35,7 @@ with sync_playwright() as p:
  config.counts={consult:mode==='academic'?10:4,reinforce:mode==='academic'?reinforce:reinforce?3:0};
  let tutors=[],locked=[],excluded=[];
  if(mode==='staffed'){
- config.profiles=[{id:'r1',areas:['Matemática'],qty:1}];config.subjects=reinforce?['MAT070']:[];config.reinforceProfiles=reinforce?[{id:'r2',subject:'MAT070',qty:1}]:[];config.pairs=[];
+ config.profiles=[{id:'r1',areas:['Matemática','Física'],qty:1}];config.subjects=reinforce?['MAT070']:[];config.reinforceProfiles=reinforce?[{id:'r2',subject:'MAT070',qty:1}]:[];
  config.blockers=[{type:'both',day:4,block:'*'},{type:'consult',day:0,block:'3'}];
  tutors=['a','b'].map(id=>({id,name:'',career:'',campus,period:'2027-1',roles:['consult','reinforce'],areas:D.AREAS,subjects:model.courses.map(c=>c.sigla),slots:C.openSlots(config),max:3,daily:2,consecutive:2,limits:{consult:2,reinforce:1}}));
  const pre=E.solve(model,config,tutors,'staffed');const fixed=pre.items.find(i=>i.profile==='r1');if(fixed)locked=[{...fixed,pinned:true}];

@@ -9,8 +9,7 @@ directamente en GitHub Pages, sin cuentas ni servidor. HiGHS se distribuye local
 
 1. **Planificación:** selecciona campus y período, define apertura y cierre,
    cantidad de bloques semanales de consultoría y reforzamiento, bloqueos
-   puntuales y reservas opcionales. Configura la preferencia de distribución horaria y la pérdida académica máxima aceptable en puntos porcentuales (0 por defecto). Las combinaciones automáticas disponibles
-   se pueden habilitar o deshabilitar. El horario fijo no consume los bloques
+   puntuales y reservas opcionales. Configura la preferencia de distribución horaria y la pérdida académica máxima aceptable en puntos porcentuales (0 por defecto). Los perfiles de consultoría son MAT + FIS (siempre juntas), PROG y QUI, según los datos académicos del campus. El horario fijo no consume los bloques
    de atención.
 2. **Horarios recomendados:** genera y compara las propuestas no dominadas de alcance semanal y oportunidad diaria; cambia entre análisis académico
    y con tutores. Compara también las alternativas operativas dentro del límite elegido, con el desglose mañana/almuerzo/tarde y sus diferencias respecto de la referencia. Filtra las actividades en el mismo calendario. Selecciona
@@ -82,3 +81,7 @@ compilación ni servicios externos. El código sigue las convenciones
 pertinentes de [Google Style Guide](https://github.com/google/styleguide);
 se comprueba con
 [Google Closure Compiler](https://github.com/google/closure-compiler).
+
+## Perfiles de consultoría (v6)
+
+MAT + FIS es un bloque combinado (factor 1/√2); PROG y QUI son individuales. La misma regla valida generación híbrida, reservas, edición y tutores. En Vitacura, el JSON 2027-1 no contiene paralelos utilizables de Química; el perfil no genera ni reserva bloques allí hasta contar con evidencia. En San Joaquín se habilitan los tres. Un tutor MAT + FIS requiere ambas competencias; los reforzamientos conservan su selección por asignatura. Se ignoran los selectores de combinaciones de versiones anteriores. Los horarios anteriores quedan desactualizados y las reservas incompatibles requieren revisión explícita, sin convertir automáticamente los perfiles ni borrar datos.

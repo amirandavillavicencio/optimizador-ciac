@@ -13,7 +13,7 @@ with sync_playwright() as p:
     const D=await import('./data-model.js'),C=await import('./constraints.js'),E=await import('./engine.js');
     const raw=await fetch('./data/horarios-2027-1.json').then(r=>r.json()),model=D.parseAcademic(raw,campus,'2027-1'),config=C.emptyConfig();
     config.opening=Object.fromEntries(Array.from({length:5},(_,d)=>[d,{start:3,end:d<3?11:9}]));
-    config.counts={consult:4,reinforce:3};config.profiles=[{id:'r1',areas:['Matemática'],qty:1}];config.subjects=['MAT070'];config.reinforceProfiles=[{id:'r2',subject:'MAT070',qty:1}];config.pairs=[];
+    config.counts={consult:4,reinforce:3};config.profiles=[{id:'r1',areas:['Matemática','Física'],qty:1}];config.subjects=['MAT070'];config.reinforceProfiles=[{id:'r2',subject:'MAT070',qty:1}];
     config.blockers=[{type:'both',day:4,block:'*'},{type:'consult',day:0,block:'3'}];
     const tutors=['a','b'].map(id=>({id,name:'',career:'',campus,period:'2027-1',roles:['consult','reinforce'],areas:['Matemática','Física','Química','Programación'],subjects:model.courses.map(c=>c.sigla),slots:C.openSlots(config),max:3,daily:2,consecutive:2,limits:{consult:2,reinforce:1}}));
     const original=E.solve(model,config,tutors,'staffed');const fixed={...original.items.find(i=>i.profile==='r1'),pinned:true};const deleted=original.items.find(i=>C.itemKey(i)!==C.itemKey(fixed)&&!i.profile);const locked=[fixed],excluded=[C.itemKey(deleted)];

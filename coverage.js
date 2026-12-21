@@ -1,9 +1,9 @@
 /** Coverage model: weighted structural signatures, independent service types. */
-import {SLOTS,BLOCKS,TYPES,slotParts,inScope,activeAreas,activeCourses,canonicalAreas} from './data-model.js';
+import {SLOTS,BLOCKS,TYPES,slotParts,inScope,activeCourses,canonicalAreas} from './data-model.js';
 import {hasBit,slotIndex,signatureWeights} from './trajectories.js';
-import {openSlots,allowedSlots,allowedPairs,bucketId,itemKey,requests,activityAllowed,tutorEligible,hasAcademicEvidence} from './constraints.js';
+import {openSlots,allowedSlots,consultProfiles,bucketId,itemKey,requests,activityAllowed,tutorEligible,hasAcademicEvidence} from './constraints.js';
 export const SHARE=1/Math.sqrt(2);
-export const MODEL_VERSION=5;
+export const MODEL_VERSION=6;
 export const shareFor=model=>model.scenario?.share??SHARE;
 export const EPS=1e-7;
 export const objectiveSpec=(primary='weekly',floor=null)=>({primary,floor});
@@ -21,7 +21,7 @@ export function prepare(model,config,tutors,excluded=[],locked=[]){
   const share=shareFor(model);
   const buckets=requests(config),byKey=new Map(),groups=new Map(),candidates=[];
   const quota=new Map(buckets.map(b=>[b.id,b.qty])),ex=new Set(excluded);
-  const choices=[...activeAreas(model).map(a=>[a]),...allowedPairs(model,config).map(p=>p.split('|'))];
+  const choices=consultProfiles(model);
   function add(item){
     const key=itemKey(item);if(byKey.has(key))return byKey.get(key);
     const c={id:candidates.length,item,key,units:[],si:slotIndex(item.slot),

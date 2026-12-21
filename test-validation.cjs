@@ -14,8 +14,8 @@ test('Enumeración acotada solo retorna testigos completos; sin omitir dominios'
 test('Cadena simultánea de dos reasignaciones resuelve bloqueo inicial, respeta fijaciones y carga',async()=>{
  const {assignTeam}=await import('./engine.js'),{tutorCanTake}=await import('./constraints.js');
  // Abstract constraint fixture, not academic/employment records.
- const act=(slot,tutor,pinned=false)=>({type:'consult',slot,areas:['Matemática'],tutor,pinned});
- const tutor=(id,slots)=>({id,slots,max:1,daily:1,consecutive:1,limits:{consult:1},roles:['consult'],areas:['Matemática']});
+ const act=(slot,tutor,pinned=false)=>({type:'consult',slot,areas:['Matemática','Física'],tutor,pinned});
+ const tutor=(id,slots)=>({id,slots,max:1,daily:1,consecutive:1,limits:{consult:1},roles:['consult'],areas:['Matemática','Física']});
  const team=[tutor('a',['0:3','0:7']),tutor('b',['0:3','0:5']),tutor('c',['0:5'])];
  const initial=[act('0:3','a'),act('0:5','b')],pending=act('0:7',null);
  assert.ok(!team.some(t=>tutorCanTake(t,pending,initial)));
@@ -28,7 +28,7 @@ test('Cadena simultánea de dos reasignaciones resuelve bloqueo inicial, respeta
 for(const campus of Object.keys(raw.horario_asignaturas)){
  test(campus+' · MILP con tutores contra exhaustivo: restricciones compartidas',async()=>{
   const [D,C,E,V,M,H]=await Promise.all([import('./data-model.js'),import('./constraints.js'),import('./engine.js'),import('./coverage.js'),import('./milp.js'),import('./vendor/highs.mjs')]);
-  const m=D.parseAcademic(raw,campus,'2027-1'),cfg=C.emptyConfig();cfg.opening={0:{start:3,end:5}};cfg.counts={consult:1,reinforce:1};cfg.subjects=['MAT070'];cfg.pairs=[];
+  const m=D.parseAcademic(raw,campus,'2027-1'),cfg=C.emptyConfig();cfg.opening={0:{start:3,end:5}};cfg.counts={consult:1,reinforce:1};cfg.subjects=['MAT070'];
   const slots=C.openSlots(cfg);const tutors=['a','b'].map(id=>({id,slots,max:1,daily:1,consecutive:1,limits:{consult:1,reinforce:1},roles:['consult','reinforce'],areas:D.AREAS,subjects:['MAT070']}));
   const ctx=V.prepare(m,cfg,tutors);const candidates=ctx.candidates.flatMap(c=>c.tutors.map(t=>({...c.item,tutor:t.id})));
   const all=[];for(const a of candidates)for(const b of candidates){const item=[a,b];if(!C.validatePlan(m,cfg,item,tutors,'staffed').length)all.push(E.makeResult(ctx,'staffed',item));}

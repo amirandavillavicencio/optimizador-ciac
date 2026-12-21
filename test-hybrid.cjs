@@ -42,7 +42,7 @@ for(const campus of Object.keys(raw.horario_asignaturas)){
  });
  test(campus+' · MILP frente a enumeración exacta de un bloque',async()=>{
   const [D,C,E,V,M,H]=await mods,m=D.parseAcademic(raw,campus,'2027-1'),cfg=C.emptyConfig();
-  cfg.opening={0:{start:3,end:5}};cfg.counts={consult:1,reinforce:0};cfg.pairs=[];
+  cfg.opening={0:{start:3,end:5}};cfg.counts={consult:1,reinforce:0};
   const input={model:m,config:cfg,tutors:[],mode:'academic',locked:[],excluded:[]};
   const local=E.solveLocalPlans(m,cfg,[],'academic'),ctx=local.ctx;
   const exact=E.frontier(ctx.candidates.map(c=>E.makeResult(ctx,'academic',[c.item])));

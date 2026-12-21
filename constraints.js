@@ -8,7 +8,7 @@ import {DEFAULT_DISTRIBUTION,distributionErrors} from './distribution.js';
 
 export const emptyConfig = () => ({
   opening: {}, counts: {consult: 0, reinforce: 0},
-  blockers: [], profiles: [], reinforceProfiles: [], subjects: [], pairs: null,
+  blockers: [], profiles: [], reinforceProfiles: [], subjects: [],
   distribution: {...DEFAULT_DISTRIBUTION},
 });
 export function openSlots(config) {
@@ -34,16 +34,25 @@ export function itemKey(item) {
   return [item.type, item.slot, item.subject || pairKey(item.areas),
     item.profile || ''].join('~');
 }
-export function allowedPairs(model, config) {
+export const CONSULT_PROFILES = Object.freeze([
+  Object.freeze(['Matemática', 'Física']),
+  Object.freeze(['Programación']),
+  Object.freeze(['Química']),
+]);
+export function isConsultProfile(areas) {
+  return Array.isArray(areas) && CONSULT_PROFILES.some(p =>
+    p.length === areas.length && p.every(a => areas.includes(a)));
+}
+export function consultProfiles(model) {
   const active = activeAreas(model);
-  const all = active.flatMap((a, i) => active.slice(i + 1)
-    .map((b) => pairKey([a, b])));
-  return config.pairs == null ? all : all.filter((pair) =>
-    config.pairs.includes(pair));
+  return CONSULT_PROFILES.filter(p => p.every(a => active.includes(a)));
+}
+export function tutorConsultProfiles(tutor) {
+  return CONSULT_PROFILES.filter(p => p.every(a => tutor.areas.includes(a)));
 }
 export function configErrors(model, config) {
   const errors = distributionErrors(config);
-  const active = activeAreas(model);
+  const profiles = consultProfiles(model);
   const subjects = activeCourses(model).map((c) => c.sigla);
   for (const type of TYPES) {
     const n = config.counts[type];
@@ -62,10 +71,9 @@ export function configErrors(model, config) {
   if (new Set(config.profiles.map((p) => p.id)).size !==
       config.profiles.length) errors.push('Hay reservas duplicadas.');
   if (config.profiles.some((p) => !Number.isInteger(p.qty) || p.qty < 1 ||
-    !p.areas.length || p.areas.length > 2 ||
-    new Set(p.areas).size !== p.areas.length ||
-    p.areas.some((area) => !active.includes(area)))) {
-    errors.push('Revisa las disciplinas y cantidades reservadas.');
+    !isConsultProfile(p.areas) ||
+    !profiles.some(a => pairKey(a) === pairKey(p.areas)))) {
+    errors.push('Revisa las reservas: solo MAT + FIS, PROG y QUI con datos académicos del campus.');
   }
   if (config.subjects.some((sigla) => !subjects.includes(sigla))) {
     errors.push('Hay asignaturas seleccionadas sin horario utilizable.');
@@ -81,17 +89,12 @@ export function configErrors(model, config) {
       reinforcementReservations.length) {
     errors.push('Hay reservas de reforzamiento duplicadas.');
   }
-  if ((config.pairs || []).some((pair) => {
-    const areas = pair.split('|');
-    return areas.length !== 2 || pairKey(areas) !== pair ||
-      areas.some((a) => !active.includes(a));
-  })) errors.push('Revisa las combinaciones habilitadas.');
   return [...new Set(errors)];
 }
 export function tutorEligible(tutor, item) {
   return Boolean(tutor && tutor.slots.includes(item.slot) &&
     tutor.roles.includes(item.type) && (item.type === 'consult' ?
-      item.areas.every((area) => tutor.areas.includes(area)) :
+      isConsultProfile(item.areas) && item.areas.every((area) => tutor.areas.includes(area)) :
       tutor.subjects.includes(item.subject)));
 }
 export function tutorCanTake(tutor, item, assigned) {
@@ -139,14 +142,11 @@ export function activityAllowed(model, config, item) {
       !allowedSlots(config, item.type).includes(item.slot)) return false;
   if (item.type === 'consult') {
     const areas = canonicalAreas(item.areas);
-    if (!areas.length || areas.length > 2 ||
-        areas.length !== item.areas.length ||
+    if (!isConsultProfile(item.areas) ||
         areas.some((a) => !activeAreas(model).includes(a))) return false;
     if (item.profile) {
       const profile = config.profiles.find((p) => p.id === item.profile);
-      if (!profile || pairKey(profile.areas) !== pairKey(areas)) return false;
-    } else if (areas.length === 2 && !allowedPairs(model, config).includes(pairKey(areas))) {
-      return false;
+      if (!profile || !isConsultProfile(profile.areas) || pairKey(profile.areas) !== pairKey(areas)) return false;
     }
   } else if (!activeCourses(model).some((c) => c.sigla === item.subject) ||
       (config.subjects.length && !config.subjects.includes(item.subject))) {
@@ -199,9 +199,13 @@ export function tutorErrors(tutor) {
     issues.push('Completa nombre y carrera.');
   }
   if (!tutor.roles.length ||
-    (tutor.roles.includes('consult') && !tutor.areas.length) ||
+    (tutor.roles.includes('consult') && !tutorConsultProfiles(tutor).length) ||
     (tutor.roles.includes('reinforce') && !tutor.subjects.length)) {
     issues.push('Selecciona funciones y competencias.');
+  }
+  if (tutor.roles.includes('consult') &&
+      tutor.areas.includes('Matemática') !== tutor.areas.includes('Física')) {
+    issues.push('MAT + FIS exige competencias en ambas disciplinas.');
   }
   if (!tutor.slots.length) issues.push('Selecciona disponibilidad.');
   if (![tutor.max, tutor.daily, tutor.consecutive,

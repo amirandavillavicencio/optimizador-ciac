@@ -64,14 +64,14 @@ for (const campus of Object.keys(raw.horario_asignaturas)) {
     const model=D.parseAcademic(raw,campus,'2027-1');
     const config=C.emptyConfig(); config.opening=hours;
     config.counts={consult:4,reinforce:3};
-    config.profiles=[{id:'r1',areas:['Matemática'],qty:1}];
+    config.profiles=[{id:'r1',areas:['Matemática','Física'],qty:1}];
     config.subjects=['MAT070'];config.reinforceProfiles=[{id:'r2',subject:'MAT070',qty:1}];
-    config.pairs=[];
+    
     const academic=E.solve(model,config,[],'academic');
     assert.equal(academic.items.length,7);
     assert.equal(academic.items.filter(i=>i.profile==='r1').length,1);
     assert.equal(academic.items.filter(i=>i.profile==='r2').length,1);
-    assert.ok(academic.items.filter(i=>i.type==='consult').every(i=>i.areas.length===1));
+    assert.ok(academic.items.filter(i=>i.type==='consult').every(i=>C.isConsultProfile(i.areas)));
     const noTeam=E.solve(model,config,[],'staffed');
     assert.equal(noTeam.items.length,0);
     assert.equal(noTeam.metrics.consult.pending,4);

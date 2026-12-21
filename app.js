@@ -1,10 +1,10 @@
 import {
-  AREAS, AREA_SHORT, DAYS, BLOCKS, TYPES, TYPE_LABEL, activeAreas, activeCourses,
+  AREAS, AREA_SHORT, DAYS, BLOCKS, TYPES, TYPE_LABEL, activeCourses,
   campuses, periods, parseAcademic, canonicalAreas, blockLabel, slotParts,
   slotLabel, pairKey, itemsTitle, isOpportunity,
 } from './data-model.js';
 import {
-  emptyConfig, openSlots, allowedSlots, allowedPairs, itemKey, configErrors,
+  emptyConfig, openSlots, allowedSlots, consultProfiles, itemKey, configErrors,
   validatePlan, tutorEligible, tutorCanTake, tutorErrors,
 } from './constraints.js';
 import {CRITERIA, solveAlternatives, summarize, explain} from './engine.js';
@@ -15,7 +15,7 @@ import {
 } from './state.js';
 import {esc, options, chk, dis, areaLabel, blockOption, availabilityHtml} from './calendar.js';
 import {
-  planningView, scheduleView, analysisView, tutorView, tutorForm, activityChoices,
+  planningView, scheduleView, analysisView, tutorView, tutorForm,
   statusLabel,
 } from './views.js';
 
@@ -121,7 +121,6 @@ function render() {
   }
   const content = $('content');
   if (ui.view === 'plan') {
-    if ($('setup-pairs')) ui.setupPairsOpen = $('setup-pairs').open;
     if ($('setup-subjects')) ui.setupSubjectsOpen = $('setup-subjects').open;
     content.innerHTML = planningView(model,current.config,ui);
   }
@@ -284,7 +283,7 @@ function restoreConfirmed() {
   const saved=current.confirmed;
   if(!saved)return;
   if(!window.confirm('¿Restaurar el horario y la configuración confirmados? El equipo de tutores no se modificará.'))return;
-  const errors=validatePlan(model,saved.config,saved.items,team(),saved.mode,[]);
+  const errors=[...configErrors(model,saved.config),...validatePlan(model,saved.config,saved.items,team(),saved.mode,[])];
   if(errors.length)return notify('El horario confirmado ya no es factible: '+errors.join(' '),true);
   remember();
   current.config=clone(saved.config);
@@ -335,7 +334,7 @@ function readTutor(form) {
   return {
     id:tutorDraft.id||newId(),name:String(values.get('name')||'').trim(),
     career:String(values.get('career')||'').trim(),campus:model.campus,period:model.period,
-    roles:values.getAll('roles'),areas:values.getAll('areas'),
+    roles:values.getAll('roles'),areas:canonicalAreas(values.getAll('areas').flatMap(p=>p.split('|'))),
     subjects:values.getAll('subjects'),classes:values.getAll('classes'),
     slots:tutorDraft.slots.slice(),max:num('max'),daily:num('daily'),
     consecutive:num('consecutive'),limits:{consult:num('consultLimit'),reinforce:num('reinforceLimit')},
@@ -378,15 +377,12 @@ function openEvent(key) {
   const slotChoices=allowedSlots(current.config,item.type);
   if (!slotChoices.includes(item.slot))slotChoices.unshift(item.slot);
   const choices=item.type==='consult'?
-    (item.profile?[item.areas]:[
-      ...activeAreas(model).map((a)=>[a]),
-      ...allowedPairs(model,current.config).map((p)=>p.split('|')),
-    ]).map(a=>[pairKey(a),areaLabel(a)]):
+    (item.profile?consultProfiles(model).filter(a=>pairKey(a)===pairKey(current.config.profiles.find(p=>p.id===item.profile)?.areas)):consultProfiles(model)).map(a=>[pairKey(a),areaLabel(a)]):
     (item.profile?activeCourses(model).filter((c)=>c.sigla===item.subject):
       activeCourses(model).filter((c)=>!current.config.subjects.length||
         current.config.subjects.includes(c.sigla))).map(c=>[c.sigla,c.sigla+' · '+c.name]);
   const chosen=item.type==='consult'?pairKey(item.areas):item.subject;
-  if(!choices.some(([k])=>k===chosen)) choices.unshift([chosen,itemsTitle(item)]);
+  if(item.type!=='consult'&&!choices.some(([k])=>k===chosen)) choices.unshift([chosen,itemsTitle(item)]);
   editContext={key,item:clone(item),alternatives:explanation.alternatives};
   const detail=$('drawer');
   const number=(v)=>Number(v).toLocaleString('es-CL',{maximumFractionDigits:2});
@@ -403,7 +399,7 @@ function openEvent(key) {
     </div>
     ${current.dirty?'<p class="caption warning">Este horario quedó desactualizado; puedes quitar una fijación y volver a calcular.</p>':''}
     <div class="fields-two"><label class="field">Horario<select id="edit-slot" data-change="edit-tutor-filter">${options(slotChoices.map(s=>[s,slotLabel(s)]),item.slot)}</select></label>
-    <label class="field">${item.type==='consult'?'Disciplina':'Asignatura'}<select id="edit-activity" data-change="edit-tutor-filter">${options(choices,chosen)}</select></label></div>
+    <label class="field">${item.type==='consult'?'Disciplina':'Asignatura'}<select id="edit-activity" data-change="edit-tutor-filter">${item.type==='consult'&&!choices.some(([k])=>k===chosen)?'<option value="" selected disabled>Perfil anterior: revisar o descartar</option>':''}${options(choices,chosen)}</select></label></div>
     ${current.mode==='staffed'?`<label class="field">Tutor<select id="edit-tutor">${options([['','Selecciona tutor'],...detailTutorOptions(item)],item.tutor)}</select></label>`:''}
     <label class="check"><input id="edit-pin" type="checkbox"${chk(item['pinned'])}>Fijar para los próximos cálculos</label>
     <div><h3>Mejores alternativas factibles</h3><div class="detail-list">
@@ -498,7 +494,11 @@ document.addEventListener('click',(event)=>{
       if (!config.counts[type]) return notify('Indica primero la cantidad de bloques disponibles.',true);
       const remaining=config.counts[type]-profiles(type).reduce((n,p)=>n+p.qty,0);
       if(remaining<1)return notify('Todos los bloques de este recurso ya están reservados.',true);
-      if(type==='consult')profiles(type).push({id:newId(),areas:[activeAreas(model)[0]],qty:1});
+      if(type==='consult'){
+        const first=consultProfiles(model)[0];
+        if(!first)return notify('No hay perfiles con datos académicos en este campus.',true);
+        profiles(type).push({id:newId(),areas:[...first],qty:1});
+      }
       else {
         const subject=activeCourses(model).find(c=>!config.subjects.length||config.subjects.includes(c.sigla));
         if(!subject)return notify('No hay asignaturas habilitadas.',true);
@@ -566,11 +566,6 @@ document.addEventListener('change',(event)=>{
       else profiles(type)[i].subject=el.value;
       changedConfig();break;
     case 'reserve-count': profiles(type)[i].qty=Number(el.value);changedConfig();break;
-    case 'pair': {
-      const pairs=allowedPairs(model,config);
-      config.pairs=el.checked?[...pairs,el.value]:pairs.filter(p=>p!==el.value);
-      config.pairs=[...new Set(config.pairs)];changedConfig();break;
-    }
     case 'subjects': config.subjects=selected();changedConfig();break;
     case 'criterion':setCriterion(el.value);break;
     case 'analysis-area':

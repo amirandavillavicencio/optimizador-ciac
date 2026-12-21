@@ -2,17 +2,15 @@ import {
   AREAS, AREA_SHORT, DAYS, BLOCKS, TYPES, TYPE_LABEL, activeAreas,
   activeCourses, blockLabel, slotLabel, slotParts, pairKey, isOpportunity,
 } from './data-model.js';
-import {openSlots, allowedPairs, allowedSlots, itemKey} from './constraints.js';
+import {openSlots, CONSULT_PROFILES, consultProfiles, tutorConsultProfiles, allowedSlots, itemKey} from './constraints.js';
 import {CRITERIA} from './engine.js';
 import {MODEL_VERSION} from './coverage.js';
 import {distributionCounts,distributionSettings} from './distribution.js';
 import {esc, sel, chk, dis, options, areaClass, areaLabel, blockOption,
   calendarHtml, availabilityHtml} from './calendar.js';
 
-export function activityChoices(model, config) {
-  const areas = activeAreas(model);
-  return [...areas.map((a) => [a]), ...areas.flatMap((a, i) =>
-    areas.slice(i + 1).map((b) => [a, b]))];
+export function activityChoices(model) {
+  return consultProfiles(model);
 }
 const typeName = (type) => type === 'both' ? 'Ambas actividades' : TYPE_LABEL[type];
 const number = (val) => Number(val || 0).toLocaleString('es-CL', {maximumFractionDigits: 1});
@@ -25,7 +23,6 @@ const labels = (model, config) => activeCourses(model)
 export function planningView(model, config, ui) {
   const choices = activityChoices(model, config);
   const courseOptions = labels(model, config);
-  const enabledPairs = allowedPairs(model, config);
   const opened = slotsCount(config);
   const temporal=distributionSettings(config);
   const openDays = DAYS.map((day, i) => [i, day]).filter(([i]) =>
@@ -71,19 +68,16 @@ export function planningView(model, config, ui) {
         ${TYPES.map((type) => `<label class="field count-field">${TYPE_LABEL[type]}<input type="number" min="0" max="45" value="${esc(config.counts[type])}" data-change="count" data-type="${type}" aria-label="Bloques de ${TYPE_LABEL[type].toLowerCase()}"></label>`).join('')}
         </div>
         <div class="rule"><div class="section-title"><h3>Consultorías</h3>
-          <button class="small" data-action="add-reserve" data-type="consult"${dis(!activeAreas(model).length)}>+ Reserva</button></div>
+          <button class="small" data-action="add-reserve" data-type="consult"${dis(!choices.length)}>+ Reserva</button></div>
           <p class="caption">Los bloques sin reserva se distribuyen automáticamente.</p>
           ${config.profiles.map((profile, i) => `<div class="reserve-row">
             <select aria-label="Disciplina de la reserva" data-change="reserve-activity" data-type="consult" data-index="${i}">
+              ${!choices.some(a=>pairKey(a)===pairKey(profile.areas))?'<option value="" selected disabled>Reserva anterior: revisar perfil</option>':''}
               ${options(choices.map((a) => [pairKey(a), areaLabel(a)]), pairKey(profile.areas))}
             </select><input type="number" min="1" max="45" aria-label="Cantidad de reserva" value="${esc(profile.qty)}" data-change="reserve-count" data-type="consult" data-index="${i}">
             <button class="small danger" data-action="remove-reserve" data-type="consult" data-index="${i}">Quitar</button></div>`).join('')}
           ${config.profiles.length ? `<p class="caption" style="margin-top:8px">Reservados: ${config.profiles.reduce((sum,p)=>sum+p.qty,0)} / ${config.counts.consult}</p>` : ''}
-          <details class="section-details" id="setup-pairs"${ui.setupPairsOpen ? ' open' : ''}><summary>Combinaciones automáticas</summary>
-          <p class="caption">Cada combinación compite con las consultorías individuales y exige ambas competencias en el modo con tutores.</p>
-          <div class="choice-list">${choices.filter((a) => a.length === 2).map((a) =>
-            `<label class="check"><input type="checkbox" data-change="pair" value="${esc(pairKey(a))}"${chk(enabledPairs.includes(pairKey(a)))}>${esc(areaLabel(a))}</label>`).join('') || '<span class="caption">No hay combinaciones disponibles.</span>'}</div>
-          </details>
+          <p class="caption">Perfiles: MAT + FIS (siempre juntas), PROG y QUI. MAT + FIS requiere ambas competencias. ${CONSULT_PROFILES.filter(p=>!choices.includes(p)).map(p=>areaLabel(p)+' sin paralelos utilizables en este campus.').join(' ')}</p>
         </div>
         <div class="rule"><div class="section-title"><h3>Reforzamientos</h3>
           <button class="small" data-action="add-reserve" data-type="reinforce"${dis(!courseOptions.length)}>+ Reserva</button></div>
@@ -279,7 +273,7 @@ export function tutorView(model, team, plan) {
       `<div class="table-scroll"><table class="list-table"><thead><tr><th>Nombre y carrera</th><th>Competencias</th><th>Disponibilidad</th><th>Carga asignada</th><th></th></tr></thead><tbody>
       ${team.map((t)=>`<tr><td><div class="tutor-name">${esc(t.name)}</div><small>${esc(t.career)}</small></td>
       <td><div class="pills">${t.roles.map((r)=>`<span class="tag">${TYPE_LABEL[r]}</span>`).join('')}
-      ${[...t.areas.map(a=>AREA_SHORT[a]),...t.subjects].map(x=>`<span class="tag">${esc(x)}</span>`).join('')}</div></td>
+      ${[...tutorConsultProfiles(t).map(areaLabel),...t.subjects].map(x=>`<span class="tag">${esc(x)}</span>`).join('')}</div></td>
       <td>${t.slots.length} bloques</td>
       <td>${plan ? plan.items.filter((x)=>x.tutor===t.id).length : '—'} / ${t.max}</td>
       <td><div class="actions"><button class="small" data-action="edit-tutor" data-id="${esc(t.id)}">Editar</button>
@@ -295,7 +289,7 @@ export function tutorForm(model, tutor, busy) {
     <label class="field">Carrera<input name="career" list="careers" required value="${esc(t.career)}"><datalist id="careers">${model.careers.map(c=>`<option value="${esc(c)}"></option>`).join('')}</datalist></label></div>
     <span class="caption">${esc(model.campus)} · ${esc(model.period)}</span>
     <div><h3>Funciones</h3><div class="choice-list">${TYPES.map(type=>`<label class="check"><input type="checkbox" name="roles" value="${type}"${chk(t.roles.includes(type))}>${TYPE_LABEL[type]}</label>`).join('')}</div></div>
-    <div><h3>Disciplinas de consultoría</h3><div class="choice-list">${AREAS.map(a=>`<label class="check"><input type="checkbox" name="areas" value="${esc(a)}"${chk(t.areas.includes(a))}>${esc(a)}</label>`).join('')}</div></div>
+    <div><h3>Perfiles de consultoría</h3><div class="choice-list">${CONSULT_PROFILES.map(p=>`<label class="check"><input type="checkbox" name="areas" value="${esc(pairKey(p))}"${chk(p.every(a=>t.areas.includes(a)))}>${esc(areaLabel(p))}</label>`).join('')}</div><p class="caption">MAT + FIS exige ambas competencias.</p>${t.areas.includes('Matemática')!==t.areas.includes('Física')?'<p class="warning">Competencia anterior incompleta: confirma MAT + FIS solo si el tutor domina ambas disciplinas.</p>':''}</div>
     <label class="field">Asignaturas de reforzamiento<select name="subjects" multiple size="5">${options(labels(model,{}),t.subjects)}</select></label>
     <div class="fields-three">${[
       ['max','Máximo semanal',t.max,true],['daily','Máximo diario',t.daily,false],
