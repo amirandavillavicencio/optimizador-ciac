@@ -69,7 +69,6 @@ export function planningView(model, config, ui) {
         </div>
         <div class="rule"><div class="section-title"><h3>Consultorías</h3>
           <button class="small" data-action="add-reserve" data-type="consult"${dis(!choices.length)}>+ Reserva</button></div>
-          <p class="caption">Los bloques sin reserva se distribuyen automáticamente.</p>
           ${config.profiles.map((profile, i) => `<div class="reserve-row">
             <select aria-label="Disciplina de la reserva" data-change="reserve-activity" data-type="consult" data-index="${i}">
               ${!choices.some(a=>pairKey(a)===pairKey(profile.areas))?'<option value="" selected disabled>Reserva anterior: revisar perfil</option>':''}
@@ -77,11 +76,9 @@ export function planningView(model, config, ui) {
             </select><input type="number" min="1" max="45" aria-label="Cantidad de reserva" value="${esc(profile.qty)}" data-change="reserve-count" data-type="consult" data-index="${i}">
             <button class="small danger" data-action="remove-reserve" data-type="consult" data-index="${i}">Quitar</button></div>`).join('')}
           ${config.profiles.length ? `<p class="caption" style="margin-top:8px">Reservados: ${config.profiles.reduce((sum,p)=>sum+p.qty,0)} / ${config.counts.consult}</p>` : ''}
-          <p class="caption">Perfiles: MAT + FIS (siempre juntas), PROG y QUI. MAT + FIS requiere ambas competencias. ${CONSULT_PROFILES.filter(p=>!choices.includes(p)).map(p=>areaLabel(p)+' sin paralelos utilizables en este campus.').join(' ')}</p>
         </div>
         <div class="rule"><div class="section-title"><h3>Reforzamientos</h3>
           <button class="small" data-action="add-reserve" data-type="reinforce"${dis(!courseOptions.length)}>+ Reserva</button></div>
-          <p class="caption">Automático: todas las asignaturas con paralelos utilizables.</p>
           <details class="section-details" id="setup-subjects"${ui.setupSubjectsOpen || config.subjects.length ? ' open' : ''}>
             <summary>Asignaturas habilitadas${config.subjects.length ? ` · ${config.subjects.length}` : ' · Todas'}</summary>
             <label class="field">Selecciona asignaturas<select multiple size="6" data-change="subjects" aria-label="Asignaturas habilitadas">
@@ -92,7 +89,7 @@ export function planningView(model, config, ui) {
             <input type="number" min="1" max="45" aria-label="Bloques reservados de reforzamiento" data-change="reserve-count" data-type="reinforce" data-index="${i}" value="${esc(profile.qty)}">
             <button class="small danger" data-action="remove-reserve" data-type="reinforce" data-index="${i}">Quitar</button></div>`).join('')}
         </div>
-        <div class="rule"><h3>Distribución horaria</h3>
+        <div class="rule"><details class="section-details" id="setup-distribution"><summary>Distribución horaria</summary>
           <label class="field">Preferencia operativa<select data-change="distribution-mode">
             ${options([['both','Comparar franjas y opciones de tarde'],['spread','Distribuir entre franjas'],['afternoon','Mayor presencia en la tarde'],['off','Solo criterio académico']],temporal.mode)}</select></label>
           <label class="field">Actividades<select data-change="distribution-scope"${dis(temporal.mode==='off')}>
@@ -101,8 +98,7 @@ export function planningView(model, config, ui) {
             ${options([['weekly','Mayor alcance semanal encontrado'],['daily','Mayor oportunidad diaria encontrada'],['balanced','Punto representativo de Pareto']],temporal.reference)}</select></label>
           <label class="field">Pérdida máxima aceptable (puntos porcentuales)<input type="number" min="0" max="100" step="any" data-change="distribution-loss" value="${esc(temporal.maxLoss)}"${dis(temporal.mode==='off')}></label>
           <p class="caption">0 = sin pérdida. El límite se aplica por separado a cada índice semanal y diario de consultorías y reforzamientos. Se conservan los recursos y reservas de la referencia.</p>
-        </div>
-        <div class="rule"><p class="caption">Se permite una consultoría y un reforzamiento simultáneos, con tutores diferentes. La apertura es fija.</p></div>
+        </details></div>
       </div>
     </section></div>`;
 }
@@ -193,9 +189,6 @@ export function scheduleView(model, workspace, team, ui) {
       ${items.some((x) => x['pinned']) ? '<span>⌑ Fijado</span>' : ''}
       </div>
     </section>
-    ${plan ? `<p class="status-line">${esc(qualityLabel(plan))}${plan.search?.reason?' · '+esc(plan.search.reason):''}</p>` : ''}
-    ${ready&&plan.distributionSearch&&plan.distributionSearch.mode!=='off'?'<p class="status-line">'+(plan.distributionSearch.found.length?'Alternativas operativas disponibles en el selector y en Comparar.':'No se encontró otra distribución dentro del límite elegido. La búsqueda aproximada no demuestra que sea imposible.')+'</p>':''}
-    ${ready&&plan.operational?'<p class="status-line">'+operationalText(plan)+'</p>':''}
     ${!plan ? '<p class="status-line">Genera propuestas con los parámetros definidos en Planificación.</p>' : ''}
     ${plan && workspace.dirty ? '<p class="status-line warning">La configuración o los tutores cambiaron. El horario anterior se conserva para revisión; recalcula antes de confirmar.</p>' : ''}
     ${ready && !workspace.dirty && pending ? '<p class="status-line warning">Quedaron bloques pendientes con las restricciones y la búsqueda actual. No se presume que sea imposible otra solución.</p>' : ''}
@@ -218,7 +211,10 @@ export function analysisView(model, config, ui, plan) {
   const max = Math.max(1, ...Object.values(counters));
   const relevant = activeCourses(model).filter((c) => area === 'all' || c.area === area);
   const selectedSlot = ui.analysisSlot;
-  return `<div class="toolbar"><label class="field">Disciplina<select data-change="analysis-area">
+  return `    ${plan ? `<p class="status-line">${esc(qualityLabel(plan))}${plan.search?.reason?' · '+esc(plan.search.reason):''}</p>` : ''}
+    ${plan&&!plan.errors?.length&&plan.distributionSearch&&plan.distributionSearch.mode!=='off'?'<p class="status-line">'+(plan.distributionSearch.found.length?'Alternativas operativas disponibles en el selector y en Comparar.':'No se encontró otra distribución dentro del límite elegido. La búsqueda aproximada no demuestra que sea imposible.')+'</p>':''}
+    ${plan&&!plan.errors?.length&&plan.operational?'<p class="status-line">'+operationalText(plan)+'</p>':''}
+<div class="toolbar"><label class="field">Disciplina<select data-change="analysis-area">
     ${options([['all','Todas'],...activeAreas(model).map((a)=>[a,a])],area)}</select></label>
     <label class="field">Asignatura<select data-change="analysis-subject">
     ${options([['all','Todas'],...relevant.map((c)=>[c.sigla,c.sigla])],subject)}</select></label>
